@@ -1,0 +1,547 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.CloseButtonMode
+import com.example.data.RedirectGuardMode
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RulesScreen(
+  uiState: MainUiState,
+  onScanIntervalChange: (Long) -> Unit,
+  onTapDelayChange: (Long) -> Unit,
+  onPrioritizeSkipChange: (Boolean) -> Unit,
+  onAdaptiveBurstChange: (Boolean) -> Unit,
+  onLearnTrapChange: (Boolean) -> Unit,
+  onCloseButtonModeChange: (CloseButtonMode) -> Unit,
+  onRedirectGuardModeChange: (RedirectGuardMode) -> Unit,
+  onVisualFallbackChange: (Boolean) -> Unit,
+  onVisualThresholdChange: (Float) -> Unit,
+  onAddSkipKeyword: (String) -> Unit,
+  onRemoveSkipKeyword: (String) -> Unit,
+  onAddBlockedKeyword: (String) -> Unit,
+  onRemoveBlockedKeyword: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val settings = uiState.settings
+  var newSkipWord by remember { mutableStateOf("") }
+  var newBlockedWord by remember { mutableStateOf("") }
+
+  Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    LazyColumn(
+      modifier = Modifier.widthIn(max = 640.dp).fillMaxSize(),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      // 1. Timing Sliders
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.Speed,
+          title = "検出間隔・タップ遅延",
+          subtitle = "誤作動やアニメーション途中のタップを防ぐタイミング調整",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text("スキャン間隔", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                  text = "${settings.scanIntervalMs} ms",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Slider(
+                value = settings.scanIntervalMs.toFloat(),
+                onValueChange = { onScanIntervalChange(((it / 50f).roundToInt() * 50L).coerceAtLeast(250L)) },
+                valueRange = 250f..3000f,
+                modifier = Modifier.testTag("scan_interval_slider"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("カウントダウン高速スキャン", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "「あと○秒」検知時に320ms間隔へ自動加速し、解除直後に即スキップ",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.adaptiveBurstScan,
+                onCheckedChange = onAdaptiveBurstChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("adaptive_burst_switch"),
+              )
+            }
+
+            Column {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text("表示からタップまでの遅延", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                  text = "${settings.tapDelayMs} ms",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Slider(
+                value = settings.tapDelayMs.toFloat(),
+                onValueChange = { onTapDelayChange((it / 100f).roundToInt() * 100L) },
+                valueRange = 0f..2500f,
+                modifier = Modifier.testTag("tap_delay_slider"),
+              )
+            }
+          }
+        }
+      }
+
+      // 2. Skip priority & Fake-X / Keyboard Guard
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.Shield,
+          title = "偽「×」回避・スキップ優先",
+          subtitle = "偽の×ボタンやキーボードの「x」を押さず、スキップを確実にタップします",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.FastForward,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+                Column {
+                  Text("スキップボタンを最優先で押す", style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    "「スキップ」「広告をスキップ」「>>」を×より優先判定",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Switch(
+                checked = settings.prioritizeSkipButtons,
+                onCheckedChange = onPrioritizeSkipChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("prioritize_skip_switch"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("偽遷移トラップ自己学習", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "タップ直後に外部サイトへ飛ばされた座標を自動記憶し、同じ罠の再タップを防止",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.learnTrapCoordinates,
+                onCheckedChange = onLearnTrapChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("learn_trap_switch"),
+              )
+            }
+
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.KeyboardHide,
+                  contentDescription = "キーボード保護",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = "キーボード保護が常時有効: IME表示中のキーボード領域および「x」キーは一切タップしません。",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+
+            Text(
+              text = "「×」ボタンの取り扱い",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            RadioChoiceRow(
+              selected = settings.closeButtonMode == CloseButtonMode.STRICT_VERIFIED_CLOSE,
+              title = "偽×ブロック＋正規×のみ許可（推奨）",
+              subtitle = "四隅・適正サイズ・非CTA・非WebViewトラップの×だけを厳格検証してタップ",
+              testTag = "close_mode_strict",
+              onClick = { onCloseButtonModeChange(CloseButtonMode.STRICT_VERIFIED_CLOSE) },
+            )
+
+            RadioChoiceRow(
+              selected = settings.closeButtonMode == CloseButtonMode.SKIP_ONLY_NO_CLOSE,
+              title = "スキップのみ押す（×は一切押さない）",
+              subtitle = "偽×のリスクをゼロにし、「スキップ / >>」ボタンだけをタップ",
+              testTag = "close_mode_skip_only",
+              onClick = { onCloseButtonModeChange(CloseButtonMode.SKIP_ONLY_NO_CLOSE) },
+            )
+          }
+        }
+      }
+
+      // 3. Auto-Return on External Site / Ad Redirect
+      item {
+        RuleSectionCard(
+          icon = Icons.AutoMirrored.Rounded.Undo,
+          title = "広告サイト以外の遷移から自動戻り",
+          subtitle = "意図せずブラウザやGoogle Playストア、外部サイトへ飛んだ場合に前の画面へ戻します",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RadioChoiceRow(
+              selected = settings.redirectGuardMode == RedirectGuardMode.ALWAYS_GUARD_HOST_APP,
+              title = "常時ホストアプリ保護（推奨）",
+              subtitle = "対象アプリ使用中にブラウザ・ストア・外部広告ページへ遷移したら即座に「戻る」を実行",
+              testTag = "redirect_mode_always",
+              onClick = { onRedirectGuardModeChange(RedirectGuardMode.ALWAYS_GUARD_HOST_APP) },
+            )
+            RadioChoiceRow(
+              selected = settings.redirectGuardMode == RedirectGuardMode.AFTER_AD_OR_TAP,
+              title = "広告検出・タップ後のみ自動戻り",
+              subtitle = "広告画面またはスキップタップ後15秒以内の外部遷移のみ自動で前の画面へ戻る",
+              testTag = "redirect_mode_after_ad",
+              onClick = { onRedirectGuardModeChange(RedirectGuardMode.AFTER_AD_OR_TAP) },
+            )
+            RadioChoiceRow(
+              selected = settings.redirectGuardMode == RedirectGuardMode.OFF,
+              title = "自動戻りを無効化",
+              subtitle = "外部サイトやストアへの遷移時に自動Backを行いません",
+              testTag = "redirect_mode_off",
+              onClick = { onRedirectGuardModeChange(RedirectGuardMode.OFF) },
+            )
+          }
+        }
+      }
+
+      // 4. Visual Template Matching Fallback
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.ScreenshotMonitor,
+          title = "画像認識フォールバック（>> / 四隅×）",
+          subtitle = "UIノードが取得できないゲーム広告等で画面キャプチャから「>>」形状を検出して座標タップ",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("画像認識フォールバックを有効化", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  if (uiState.permissions.screenCaptureActive) "MediaProjection 稼働中"
+                  else "有効にするにはダッシュボードから画面キャプチャ権限を許可してください",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.visualFallbackEnabled,
+                onCheckedChange = onVisualFallbackChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("visual_fallback_switch"),
+              )
+            }
+
+            if (settings.visualFallbackEnabled) {
+              Column {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text("テンプレート一致しきい値", style = MaterialTheme.typography.bodyLarge)
+                  Text(
+                    text = "${(settings.visualMatchThreshold * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                Slider(
+                  value = settings.visualMatchThreshold,
+                  onValueChange = onVisualThresholdChange,
+                  valueRange = 0.65f..0.95f,
+                  modifier = Modifier.testTag("visual_threshold_slider"),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Custom Keywords
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.FastForward,
+          title = "検出・除外キーワード設定",
+          subtitle = "追加のスキップワードや、絶対に押したくない除外ワードを登録できます",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("スキップ対象ワード", style = MaterialTheme.typography.titleMedium)
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              settings.customSkipKeywords.forEach { kw ->
+                InputChip(
+                  selected = true,
+                  onClick = { onRemoveSkipKeyword(kw) },
+                  label = { Text(kw) },
+                  trailingIcon = {
+                    Icon(
+                      imageVector = Icons.Rounded.Close,
+                      contentDescription = "$kw を削除",
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = newSkipWord,
+                onValueChange = { newSkipWord = it },
+                label = { Text("スキップワードを追加") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("add_skip_keyword_input"),
+              )
+              IconButton(
+                onClick = {
+                  onAddSkipKeyword(newSkipWord)
+                  newSkipWord = ""
+                },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("add_skip_keyword_button"),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = "スキップワードを追加")
+              }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("絶対に押さない除外ワード", style = MaterialTheme.typography.titleMedium)
+            if (settings.customBlockedKeywords.isEmpty()) {
+              Text(
+                "例: 「購入」「インストール」「今すぐ」「ストア」などは初期状態で自動保護されています。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                settings.customBlockedKeywords.forEach { kw ->
+                  FilterChip(
+                    selected = true,
+                    onClick = { onRemoveBlockedKeyword(kw) },
+                    label = { Text(kw) },
+                    trailingIcon = {
+                      Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "$kw を削除",
+                        modifier = Modifier.size(16.dp),
+                      )
+                    },
+                  )
+                }
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = newBlockedWord,
+                onValueChange = { newBlockedWord = it },
+                label = { Text("除外ワードを追加") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("add_blocked_keyword_input"),
+              )
+              IconButton(
+                onClick = {
+                  onAddBlockedKeyword(newBlockedWord)
+                  newBlockedWord = ""
+                },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("add_blocked_keyword_button"),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = "除外ワードを追加")
+              }
+            }
+          }
+        }
+      }
+
+      item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+  }
+}
+
+@Composable
+private fun RuleSectionCard(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  content: @Composable () -> Unit,
+) {
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(18.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(22.dp),
+        )
+        Column {
+          Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+      content()
+    }
+  }
+}
+
+@Composable
+private fun RadioChoiceRow(
+  selected: Boolean,
+  title: String,
+  subtitle: String,
+  testTag: String,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(12.dp),
+    color =
+      if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+      else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    border =
+      if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+      else null,
+    modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag(testTag),
+  ) {
+    Row(
+      modifier = Modifier.padding(12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      RadioButton(selected = selected, onClick = null)
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}

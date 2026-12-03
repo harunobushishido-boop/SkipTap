@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">SkipTap</string>
+    <string name="accessibility_service_label">SkipTap 広告スキップ補助</string>
+    <string name="accessibility_service_description">画面上の「スキップ」「>>」や正規の閉じるボタンを検出し、偽の×ボタンや広告サイトへの誤遷移を防ぎながら自動操作を補助します。</string>
+    <string name="notification_channel_overlay_name">フローティングコントローラー</string>
+    <string name="notification_channel_overlay_desc">自動スキップの開始・一時停止を切り替えるオーバーレイ通知</string>
+    <string name="notification_channel_capture_name">画面認識フォールバック</string>
+    <string name="notification_channel_capture_desc">画像認識によるスキップアイコン検出のための画面キャプチャ通知</string>
+    <string name="overlay_status_active">監視中</string>
+    <string name="overlay_status_paused">一時停止</string>
+    <string name="overlay_status_returned">元の画面へ戻りました</string>
+</resources>

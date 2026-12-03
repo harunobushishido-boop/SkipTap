@@ -1,0 +1,6 @@
+{
+  "name": "SkipTap",
+  "description": "Smart accessibility assistant that automatically taps real skip buttons while avoiding fake close icons and returning from unintended ad redirects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
