@@ -83,6 +83,7 @@ data class AppSettings(
   val prioritizeSkipButtons: Boolean = true,
   val adaptiveBurstScan: Boolean = true,
   val learnTrapCoordinates: Boolean = true,
+  val autoTouchToRevealClose: Boolean = true,
   val closeButtonMode: CloseButtonMode = CloseButtonMode.STRICT_VERIFIED_CLOSE,
   val redirectGuardMode: RedirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP,
   val visualFallbackEnabled: Boolean = false,

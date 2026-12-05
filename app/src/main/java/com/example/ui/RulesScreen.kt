@@ -63,6 +63,7 @@ fun RulesScreen(
   onPrioritizeSkipChange: (Boolean) -> Unit,
   onAdaptiveBurstChange: (Boolean) -> Unit,
   onLearnTrapChange: (Boolean) -> Unit,
+  onAutoTouchRevealChange: (Boolean) -> Unit,
   onCloseButtonModeChange: (CloseButtonMode) -> Unit,
   onRedirectGuardModeChange: (RedirectGuardMode) -> Unit,
   onVisualFallbackChange: (Boolean) -> Unit,
@@ -210,6 +211,26 @@ fun RulesScreen(
                 checked = settings.learnTrapCoordinates,
                 onCheckedChange = onLearnTrapChange,
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("learn_trap_switch"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("画面タッチで×ボタンを表示", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "操作するまで×やスキップが出ない動画・プレイアブル広告で安全な位置を自動タッチします",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.autoTouchToRevealClose,
+                onCheckedChange = onAutoTouchRevealChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("auto_touch_reveal_switch"),
               )
             }
 

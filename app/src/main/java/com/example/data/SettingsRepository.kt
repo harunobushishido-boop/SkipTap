@@ -37,6 +37,7 @@ class SettingsRepository private constructor(private val context: Context) {
     val PRIORITIZE_SKIP = booleanPreferencesKey("prioritize_skip")
     val ADAPTIVE_BURST_SCAN = booleanPreferencesKey("adaptive_burst_scan")
     val LEARN_TRAP_COORDINATES = booleanPreferencesKey("learn_trap_coordinates")
+    val AUTO_TOUCH_REVEAL = booleanPreferencesKey("auto_touch_reveal")
     val CLOSE_BUTTON_MODE = stringPreferencesKey("close_button_mode")
     val REDIRECT_GUARD_MODE = stringPreferencesKey("redirect_guard_mode")
     val VISUAL_FALLBACK_ENABLED = booleanPreferencesKey("visual_fallback_enabled")
@@ -103,6 +104,7 @@ class SettingsRepository private constructor(private val context: Context) {
             prioritizeSkipButtons = prefs[Keys.PRIORITIZE_SKIP] ?: true,
             adaptiveBurstScan = prefs[Keys.ADAPTIVE_BURST_SCAN] ?: true,
             learnTrapCoordinates = prefs[Keys.LEARN_TRAP_COORDINATES] ?: true,
+            autoTouchToRevealClose = prefs[Keys.AUTO_TOUCH_REVEAL] ?: true,
             closeButtonMode = closeMode,
             redirectGuardMode = redirectMode,
             visualFallbackEnabled = prefs[Keys.VISUAL_FALLBACK_ENABLED] ?: false,
@@ -227,6 +229,14 @@ class SettingsRepository private constructor(private val context: Context) {
       context.dataStore.edit {
         it[Keys.LEARN_TRAP_COORDINATES] = enabled
         it[Keys.PERFORMANCE_PROFILE] = PerformanceProfile.CUSTOM.name
+      }
+    }
+  }
+
+  fun setAutoTouchToRevealClose(enabled: Boolean) {
+    scope.launch {
+      context.dataStore.edit {
+        it[Keys.AUTO_TOUCH_REVEAL] = enabled
       }
     }
   }

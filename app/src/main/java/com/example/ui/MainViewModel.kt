@@ -153,6 +153,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setLearnTrapCoordinates(enabled: Boolean) = repository.setLearnTrapCoordinates(enabled)
 
+  fun setAutoTouchToRevealClose(enabled: Boolean) = repository.setAutoTouchToRevealClose(enabled)
+
   fun applyPerformanceProfile(profile: com.example.data.PerformanceProfile) =
     repository.applyPerformanceProfile(profile)
 

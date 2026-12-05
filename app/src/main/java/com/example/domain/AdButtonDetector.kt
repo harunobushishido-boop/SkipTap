@@ -42,11 +42,12 @@ enum class CandidateKind {
 
 data class TapCandidate(
   val nodeId: Int,
-  val clickableNodeId: Int,
+  val clickableNodeId: Int?,
   val kind: CandidateKind,
   val label: String,
   val bounds: NodeRect,
   val score: Int,
+  val useGestureTap: Boolean = false,
 )
 
 data class BlockedFakeCandidate(
@@ -60,6 +61,12 @@ data class DetectionEvaluation(
   val blockedFakeCloses: List<BlockedFakeCandidate>,
   val adContextDetected: Boolean,
   val countdownDetected: Boolean = false,
+)
+
+data class RevealTouchAction(
+  val x: Float,
+  val y: Float,
+  val useMicroSwipe: Boolean,
 )
 
 object AdButtonDetector {
@@ -100,21 +107,52 @@ object AdButtonDetector {
       "skip_text",
     )
 
-  private val exactCloseTokens =
+  private val closeSymbols = setOf("×", "✕", "✖", "✗", "✘", "╳")
+
+  private val closePhrases =
     setOf(
-      "×",
-      "✕",
-      "✖",
-      "✗",
-      "✘",
       "close",
       "close ad",
+      "close ads",
       "close button",
+      "close dialog",
+      "close interstitial",
+      "close video",
       "閉じる",
       "広告を閉じる",
+      "この広告を閉じる",
+      "閉じるボタン",
+      "画面を閉じる",
       "とじる",
       "dismiss",
+      "no thanks",
+      "いいえ",
     )
+
+  private val closeResourceIdHints =
+    listOf(
+      "close_btn",
+      "btn_close",
+      "ad_close",
+      "close_button",
+      "closebutton",
+      "closebtn",
+      "iv_close",
+      "img_close",
+      "close_icon",
+      "icon_close",
+      "interstitial_close",
+      "dismiss_btn",
+      "ia_close_button",
+      "mbridge_iv_close",
+      "mbridge_windvane_close",
+      "al_close_button",
+      "tt_titlebar_close",
+      "unity_ads_close",
+      "vungle_close",
+    )
+
+  private val closeResourceIdExcludedWords = listOf("disclose", "enclose", "close_app")
 
   private val keyboardPackageHints =
     listOf(
@@ -144,18 +182,6 @@ object AdButtonDetector {
       "emoji_picker",
     )
 
-  private val closeResourceIdHints =
-    listOf(
-      "close_btn",
-      "btn_close",
-      "ad_close",
-      "interstitial_close",
-      "dismiss_btn",
-      "ia_close_button",
-      "mbridge_iv_close",
-      "al_close_button",
-    )
-
   private val countdownPatterns =
     listOf(
       Regex("""\d+\s*秒後"""),
@@ -166,41 +192,25 @@ object AdButtonDetector {
       Regex("""^\d+\s*[s秒]?$""", RegexOption.IGNORE_CASE),
     )
 
+  // Unambiguous CTA / store-redirect words (avoid generic layout names like "open", "store", "sponsored")
   private val ctaDangerKeywords =
     listOf(
       "install",
       "download",
       "get it",
-      "open",
       "play now",
-      "buy",
-      "shop",
+      "buy now",
       "learn more",
-      "visit",
-      "website",
-      "cta",
-      "offer",
-      "promo",
-      "store",
       "google play",
       "app store",
-      "ad_body",
-      "ad_image",
-      "ad_media",
-      "ad_headline",
-      "native_ad",
-      "sponsored",
       "インストール",
       "ダウンロード",
-      "入手",
-      "今すぐ",
-      "詳細",
-      "公式サイト",
-      "開く",
-      "購入",
+      "今すぐ入手",
       "アプリを入手",
       "無料ダウンロード",
       "詳しくはこちら",
+      "公式サイトへ",
+      "購入する",
     )
 
   private val adContextIndicators =
@@ -335,7 +345,6 @@ object AdButtonDetector {
       if (!node.isVisibleToUser) return@any false
       val combined = "${node.viewIdResourceName} ${node.text} ${node.contentDescription}".lowercase()
       if (inAppExternalBrowserHints.any { hint -> combined.contains(hint) }) return@any true
-      // Detect visible URL bar text at the top of an in-app browser sheet
       val trimmedText = node.text.trim()
       node.bounds.top <= toolbarBottomLimit &&
         !node.isEditable &&
@@ -461,6 +470,17 @@ object AdButtonDetector {
         adContextDetected = true
       }
 
+      // Fullscreen video / WebView ad canvas also signals an active ad/player context
+      val isVideoOrAdSurface =
+        (node.className.contains("VideoView", ignoreCase = true) ||
+          node.className.contains("SurfaceView", ignoreCase = true) ||
+          node.className.contains("TextureView", ignoreCase = true) ||
+          node.className.contains("PlayerView", ignoreCase = true)) &&
+          node.bounds.area > (screenArea * 0.45f).toLong()
+      if (isVideoOrAdSurface) {
+        adContextDetected = true
+      }
+
       if (normalizedBlocked.any { combinedLower.contains(it) }) continue
       if (isCountdownText(lowerText) || isCountdownText(lowerDesc)) {
         adContextDetected = true
@@ -475,7 +495,7 @@ object AdButtonDetector {
           skipResourceIdHints.any { lowerResId.contains(it) }
 
       if (isSkipMatch) {
-        if (hasDangerCtaInSubtreeOrAncestors(node, nodes)) {
+        if (hasDirectDangerCta(node)) {
           blockedFakes.add(
             BlockedFakeCandidate(
               label = rawText.ifEmpty { rawDesc }.ifEmpty { rawResId },
@@ -486,62 +506,63 @@ object AdButtonDetector {
           continue
         }
 
-        val clickableTarget = resolveClickableAncestor(node, nodes)
-        if (clickableTarget != null) {
-          if (
-            settings.learnTrapCoordinates &&
-              isCoordinateTrapped(clickableTarget.bounds.centerX, clickableTarget.bounds.centerY)
-          ) {
-            blockedFakes.add(
-              BlockedFakeCandidate(
-                label = rawText.ifEmpty { rawDesc }.ifEmpty { "Skip" },
-                reason = "トラップ学習済み座標のためスキップ除外",
-                bounds = clickableTarget.bounds,
-              )
-            )
-            continue
-          }
+        val clickableTarget = resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+        val tapBounds = clickableTarget?.bounds ?: node.bounds
+        val useGesture = clickableTarget == null || isInsideWebView(node, nodes)
 
-          val targetArea = clickableTarget.bounds.area
-          if (targetArea > (screenArea * 0.45f).toLong()) {
-            blockedFakes.add(
-              BlockedFakeCandidate(
-                label = rawText.ifEmpty { rawDesc },
-                reason = "クリック領域が画面の45%を超えるため除外",
-                bounds = clickableTarget.bounds,
-              )
-            )
-            continue
-          }
-
-          val baseScore = if (settings.prioritizeSkipButtons) 1000 else 600
-          val textBonus =
-            if (lowerText.contains("skip") || lowerText.contains("スキップ") || lowerText == ">>") 140
-            else 70
-          val resIdBonus = if (skipResourceIdHints.any { lowerResId.contains(it) }) 50 else 0
-          val edgeBonus = if (isNearEdge(clickableTarget.bounds, screenWidth, screenHeight)) 50 else 0
-          candidates.add(
-            TapCandidate(
-              nodeId = node.id,
-              clickableNodeId = clickableTarget.id,
-              kind = CandidateKind.SKIP_BUTTON,
+        if (
+          settings.learnTrapCoordinates &&
+            isCoordinateTrapped(tapBounds.centerX, tapBounds.centerY)
+        ) {
+          blockedFakes.add(
+            BlockedFakeCandidate(
               label = rawText.ifEmpty { rawDesc }.ifEmpty { "Skip" },
-              bounds = clickableTarget.bounds,
-              score = baseScore + textBonus + resIdBonus + edgeBonus,
+              reason = "トラップ学習済み座標のためスキップ除外",
+              bounds = tapBounds,
             )
           )
-          adContextDetected = true
+          continue
         }
+
+        if (tapBounds.area > (screenArea * 0.45f).toLong()) {
+          blockedFakes.add(
+            BlockedFakeCandidate(
+              label = rawText.ifEmpty { rawDesc },
+              reason = "クリック領域が画面の45%を超えるため除外",
+              bounds = tapBounds,
+            )
+          )
+          continue
+        }
+
+        val baseScore = if (settings.prioritizeSkipButtons) 1000 else 600
+        val textBonus =
+          if (lowerText.contains("skip") || lowerText.contains("スキップ") || lowerText == ">>") 140
+          else 70
+        val resIdBonus = if (skipResourceIdHints.any { lowerResId.contains(it) }) 50 else 0
+        val edgeBonus = if (isNearEdge(tapBounds, screenWidth, screenHeight)) 50 else 0
+        candidates.add(
+          TapCandidate(
+            nodeId = node.id,
+            clickableNodeId = clickableTarget?.id,
+            kind = CandidateKind.SKIP_BUTTON,
+            label = rawText.ifEmpty { rawDesc }.ifEmpty { "Skip" },
+            bounds = tapBounds,
+            score = baseScore + textBonus + resIdBonus + edgeBonus,
+            useGestureTap = useGesture,
+          )
+        )
+        adContextDetected = true
         continue
       }
 
-      // 2. Check Close (×) Buttons with strict anti-fake-× verification
-      val isCloseTokenMatch =
-        isExactCloseToken(lowerText) ||
-          isExactCloseToken(lowerDesc) ||
-          closeResourceIdHints.any { lowerResId.contains(it) }
+      // 2. Check Close (×) Buttons with smart anti-fake-× verification
+      val resIdCloseMatch = matchesCloseResourceId(lowerResId)
+      val textOrDescCloseMatch =
+        matchesCloseTextOrDesc(lowerText, node.bounds, screenHeight, imeVisible) ||
+          matchesCloseTextOrDesc(lowerDesc, node.bounds, screenHeight, imeVisible)
 
-      if (isCloseTokenMatch) {
+      if (textOrDescCloseMatch || resIdCloseMatch) {
         adContextDetected = true
         val label = rawText.ifEmpty { rawDesc }.ifEmpty { "×" }
 
@@ -570,52 +591,54 @@ object AdButtonDetector {
           continue
         }
 
+        val isTextCloseButton = isPhraseCloseButton(lowerText) || isPhraseCloseButton(lowerDesc)
         val fakeReason =
           detectFakeCloseReason(
             node = node,
             nodes = nodes,
+            isTextCloseButton = isTextCloseButton,
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             density = density,
           )
 
         if (fakeReason != null) {
-          blockedFakes.add(BlockedFakeCandidate(label = label, reason = fakeReason, bounds = node.bounds))
-          continue
-        }
-
-        val clickableTarget = resolveClickableAncestor(node, nodes)
-        if (clickableTarget == null) {
           blockedFakes.add(
-            BlockedFakeCandidate(label = label, reason = "クリック可能な親要素なし", bounds = node.bounds)
+            BlockedFakeCandidate(label = label, reason = fakeReason, bounds = node.bounds)
           )
           continue
         }
 
-        val targetFakeReason =
-          detectOversizedOrDangerTargetReason(
-            target = clickableTarget,
-            nodes = nodes,
-            screenWidth = screenWidth,
-            screenHeight = screenHeight,
-          )
-        if (targetFakeReason != null) {
+        val smallClickable = resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+        if (smallClickable != null && hasDirectDangerCta(smallClickable)) {
           blockedFakes.add(
-            BlockedFakeCandidate(label = label, reason = targetFakeReason, bounds = clickableTarget.bounds)
+            BlockedFakeCandidate(
+              label = label,
+              reason = "偽×警戒: 親ボタンにインストール/購入誘導文言を含む",
+              bounds = smallClickable.bounds,
+            )
           )
           continue
         }
 
-        val cornerBonus = computeCornerScore(clickableTarget.bounds, screenWidth, screenHeight)
-        val resIdBonus = if (closeResourceIdHints.any { lowerResId.contains(it) }) 80 else 0
+        // If inside WebView or no small clickable ancestor (e.g., clickable WebView/banner root),
+        // tap the verified small corner × coordinate directly via dispatchGesture instead of rejecting!
+        val insideWebView = isInsideWebView(node, nodes)
+        val useGesture = smallClickable == null || insideWebView
+        val tapBounds = if (useGesture) node.bounds else smallClickable!!.bounds
+
+        val cornerBonus = computeCornerScore(tapBounds, screenWidth, screenHeight)
+        val resIdBonus = if (resIdCloseMatch) 80 else 0
+        val clickableBonus = if (smallClickable != null) 40 else 0
         candidates.add(
           TapCandidate(
             nodeId = node.id,
-            clickableNodeId = clickableTarget.id,
+            clickableNodeId = smallClickable?.id,
             kind = CandidateKind.VERIFIED_CLOSE_BUTTON,
             label = label,
-            bounds = clickableTarget.bounds,
-            score = 400 + cornerBonus + resIdBonus,
+            bounds = tapBounds,
+            score = 400 + cornerBonus + resIdBonus + clickableBonus,
+            useGestureTap = useGesture,
           )
         )
       }
@@ -633,9 +656,44 @@ object AdButtonDetector {
   private fun matchesSkipKeyword(value: String, customSkips: List<String>): Boolean {
     if (value.isBlank()) return false
     val cleaned = value.trim()
-    if (cleaned.length > 24) return false
+    if (cleaned.length > 26) return false
     if (builtInSkipKeywords.any { kw -> cleaned == kw || cleaned.contains(kw) }) return true
     return customSkips.any { kw -> cleaned == kw || cleaned.contains(kw) }
+  }
+
+  private fun matchesCloseResourceId(lowerResId: String): Boolean {
+    if (lowerResId.isBlank()) return false
+    if (closeResourceIdExcludedWords.any { lowerResId.contains(it) }) return false
+    if (closeResourceIdHints.any { lowerResId.contains(it) }) return true
+    val localId = lowerResId.substringAfterLast(":id/", "")
+    return localId == "close" || localId == "dismiss"
+  }
+
+  private fun matchesCloseTextOrDesc(
+    value: String,
+    bounds: NodeRect,
+    screenHeight: Int,
+    imeVisible: Boolean,
+  ): Boolean {
+    if (value.isBlank()) return false
+    val cleaned = value.trim().lowercase()
+    if (cleaned.length > 24) return false
+
+    if (closeSymbols.contains(cleaned)) return true
+    if (closePhrases.contains(cleaned)) return true
+    if (cleaned.startsWith("close ") || cleaned.endsWith("閉じる")) return true
+
+    // Allow uppercase/lowercase "x" ONLY when keyboard is NOT open and strictly in upper screen area
+    if (cleaned == "x" && !imeVisible && screenHeight > 0) {
+      val normY = bounds.centerY.toFloat() / screenHeight
+      return normY <= 0.28f
+    }
+    return false
+  }
+
+  private fun isPhraseCloseButton(value: String): Boolean {
+    val cleaned = value.trim().lowercase()
+    return cleaned.length > 1 && (closePhrases.contains(cleaned) || cleaned.contains("閉じる") || cleaned.contains("close"))
   }
 
   private fun isKeyboardNode(node: UiNodeSnapshot, nodes: Map<Int, UiNodeSnapshot>): Boolean {
@@ -650,27 +708,36 @@ object AdButtonDetector {
     return false
   }
 
-  private fun isExactCloseToken(value: String): Boolean {
-    if (value.isBlank()) return false
-    val cleaned = value.trim().lowercase()
-    if (cleaned.length > 14) return false
-    return exactCloseTokens.contains(cleaned)
-  }
-
   private fun isCountdownText(value: String): Boolean {
     if (value.isBlank()) return false
     return countdownPatterns.any { it.containsMatchIn(value) }
   }
 
-  private fun resolveClickableAncestor(
+  /**
+   * Walks up to 3 ancestors to find a compact clickable wrapper.
+   * Deliberately ignores giant containers (like WebView or full-screen banners) so the caller can
+   * fall back to precise coordinate gesture tapping on the × node itself.
+   */
+  private fun resolveSmallClickableAncestor(
     node: UiNodeSnapshot,
     nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
   ): UiNodeSnapshot? {
+    val screenArea = screenWidth.toLong() * screenHeight.toLong()
     var current: UiNodeSnapshot? = node
     var depth = 0
-    while (current != null && depth <= 4) {
+    while (current != null && depth <= 3) {
       if (current.isClickable && current.isEnabled && current.bounds.width > 0 && current.bounds.height > 0) {
-        return current
+        val wRatio = current.bounds.width.toFloat() / screenWidth
+        val hRatio = current.bounds.height.toFloat() / screenHeight
+        val areaRatio = current.bounds.area.toFloat() / screenArea.coerceAtLeast(1L)
+        val isCompactButton = wRatio <= 0.35f && hRatio <= 0.16f && areaRatio <= 0.055f
+        if (isCompactButton) {
+          return current
+        }
+        // Found a huge clickable ancestor (e.g. WebView / full-banner): stop climbing!
+        return null
       }
       current = current.parentId?.let { nodes[it] }
       depth++
@@ -678,124 +745,65 @@ object AdButtonDetector {
     return null
   }
 
-  private fun hasDangerCtaInSubtreeOrAncestors(
-    node: UiNodeSnapshot,
-    nodes: Map<Int, UiNodeSnapshot>,
-  ): Boolean {
-    var current: UiNodeSnapshot? = node
-    var depth = 0
-    while (current != null && depth <= 2) {
-      val text = "${current.text} ${current.contentDescription} ${current.viewIdResourceName}".lowercase()
-      if (ctaDangerKeywords.any { text.contains(it) }) {
-        return true
-      }
-      current = current.parentId?.let { nodes[it] }
-      depth++
-    }
-    val parent = node.parentId?.let { nodes[it] }
-    if (parent != null && parent.childIds.size <= 4) {
-      for (sibId in parent.childIds) {
-        if (sibId == node.id) continue
-        val sib = nodes[sibId] ?: continue
-        val sibText = "${sib.text} ${sib.contentDescription}".lowercase()
-        if (ctaDangerKeywords.any { sibText.contains(it) }) {
-          return true
-        }
-      }
-    }
-    return false
-  }
-
-  private fun hasOverlappingDangerNode(
-    targetBounds: NodeRect,
-    nodeId: Int,
-    nodes: Map<Int, UiNodeSnapshot>,
-  ): Boolean {
-    for (other in nodes.values) {
-      if (other.id == nodeId || !other.isVisibleToUser) continue
-      if (!other.bounds.intersects(targetBounds)) continue
-      // Only consider relatively small overlapping badges/labels (not full-screen background containers)
-      if (other.bounds.area > targetBounds.area * 8) continue
-      val text = "${other.text} ${other.contentDescription} ${other.viewIdResourceName}".lowercase()
-      if (ctaDangerKeywords.any { text.contains(it) }) {
-        return true
-      }
-    }
-    return false
+  private fun hasDirectDangerCta(node: UiNodeSnapshot): Boolean {
+    val text = "${node.text} ${node.contentDescription}".lowercase()
+    return ctaDangerKeywords.any { text.contains(it) }
   }
 
   private fun detectFakeCloseReason(
     node: UiNodeSnapshot,
     nodes: Map<Int, UiNodeSnapshot>,
+    isTextCloseButton: Boolean,
     screenWidth: Int,
     screenHeight: Int,
     density: Float,
   ): String? {
-    if (hasDangerCtaInSubtreeOrAncestors(node, nodes)) {
-      return "偽×警戒: CTA・インストール誘導要素の内部または近傍"
+    if (hasDirectDangerCta(node)) {
+      return "偽×警戒: インストール/購入誘導テキストを含む"
     }
 
-    if (hasOverlappingDangerNode(node.bounds, node.id, nodes)) {
-      return "偽×警戒: CTA誘導ノードと重なっているためブロック"
+    // Check if an immediate sibling inside a tiny clickable button is an install/CTA label
+    val parent = node.parentId?.let { nodes[it] }
+    if (parent != null && parent.isClickable && parent.childIds.size <= 3) {
+      val parentWidthRatio = parent.bounds.width.toFloat() / screenWidth
+      if (parentWidthRatio <= 0.35f) {
+        for (sibId in parent.childIds) {
+          if (sibId == node.id) continue
+          val sib = nodes[sibId] ?: continue
+          if (hasDirectDangerCta(sib)) {
+            return "偽×警戒: 同一ボタン内に誘導文言を含む"
+          }
+        }
+      }
     }
 
     val safeDensity = density.coerceAtLeast(1f)
     val widthDp = node.bounds.width / safeDensity
     val heightDp = node.bounds.height / safeDensity
 
-    if (widthDp < 10f || heightDp < 10f) {
+    if (widthDp < 8f || heightDp < 8f) {
       return "偽×警戒: 極小サイズ (${widthDp.toInt()}dp)"
     }
-    if (widthDp > 72f || heightDp > 72f) {
+
+    val maxW = if (isTextCloseButton) 220f else 88f
+    val maxH = if (isTextCloseButton) 76f else 88f
+    if (widthDp > maxW || heightDp > maxH) {
       return "偽×警戒: 過大サイズ (${widthDp.toInt()}x${heightDp.toInt()}dp)"
     }
 
-    if (!isInCornerZone(node.bounds, screenWidth, screenHeight)) {
-      return "偽×警戒: 画面四隅以外の位置 (${(node.bounds.centerX * 100 / screenWidth)}%, ${(node.bounds.centerY * 100 / screenHeight)}%)"
-    }
+    val inSafeZone =
+      if (isTextCloseButton) isInEdgeOrBottomPillZone(node.bounds, screenWidth, screenHeight)
+      else isInCornerZone(node.bounds, screenWidth, screenHeight)
 
-    if (node.className.contains("WebView", ignoreCase = true) || isInsideWebView(node, nodes)) {
-      if (!node.isClickable && node.contentDescription.isBlank() && node.viewIdResourceName.isBlank()) {
-        val normX = node.bounds.centerX.toFloat() / screenWidth
-        val normY = node.bounds.centerY.toFloat() / screenHeight
-        val isStrictTopCorner = normY <= 0.14f && (normX <= 0.16f || normX >= 0.84f)
-        if (!isStrictTopCorner) {
-          return "偽×警戒: WebView内の非正規コーナー要素"
-        }
-      }
-    }
-
-    return null
-  }
-
-  private fun detectOversizedOrDangerTargetReason(
-    target: UiNodeSnapshot,
-    nodes: Map<Int, UiNodeSnapshot>,
-    screenWidth: Int,
-    screenHeight: Int,
-  ): String? {
-    val screenArea = screenWidth.toLong() * screenHeight.toLong()
-    val widthRatio = target.bounds.width.toFloat() / screenWidth
-    val heightRatio = target.bounds.height.toFloat() / screenHeight
-    val areaRatio = target.bounds.area.toFloat() / screenArea.coerceAtLeast(1L)
-
-    if (widthRatio > 0.24f || heightRatio > 0.15f || areaRatio > 0.045f) {
-      return "偽×警戒: 親クリック領域が過大 (${(widthRatio * 100).toInt()}%x${(heightRatio * 100).toInt()}%)"
-    }
-
-    for (childId in target.childIds) {
-      val child = nodes[childId] ?: continue
-      val childText = "${child.text} ${child.contentDescription} ${child.viewIdResourceName}".lowercase()
-      if (ctaDangerKeywords.any { childText.contains(it) }) {
-        return "偽×警戒: 親コンテナに誘導テキストを含む"
-      }
+    if (!inSafeZone) {
+      return "偽×警戒: 画面中央付近の非コーナー位置 (${(node.bounds.centerX * 100 / screenWidth)}%, ${(node.bounds.centerY * 100 / screenHeight)}%)"
     }
 
     return null
   }
 
   private fun isInsideWebView(node: UiNodeSnapshot, nodes: Map<Int, UiNodeSnapshot>): Boolean {
-    var current: UiNodeSnapshot? = node.parentId?.let { nodes[it] }
+    var current: UiNodeSnapshot? = node
     var depth = 0
     while (current != null && depth <= 5) {
       if (current.className.contains("WebView", ignoreCase = true)) return true
@@ -808,25 +816,108 @@ object AdButtonDetector {
   private fun isInCornerZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normX = bounds.centerX.toFloat() / screenWidth
     val normY = bounds.centerY.toFloat() / screenHeight
-    val horizontalEdge = normX <= 0.24f || normX >= 0.76f
-    val verticalEdge = normY <= 0.18f || normY >= 0.82f
+    val horizontalEdge = normX <= 0.28f || normX >= 0.72f
+    val verticalEdge = normY <= 0.28f || normY >= 0.76f
     return horizontalEdge && verticalEdge
+  }
+
+  private fun isInEdgeOrBottomPillZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
+    val normY = bounds.centerY.toFloat() / screenHeight
+    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.76f || normY <= 0.16f
   }
 
   private fun isNearEdge(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normX = bounds.centerX.toFloat() / screenWidth
     val normY = bounds.centerY.toFloat() / screenHeight
-    return normY <= 0.22f || normY >= 0.72f || normX <= 0.20f || normX >= 0.80f
+    return normY <= 0.25f || normY >= 0.72f || normX <= 0.22f || normX >= 0.78f
+  }
+
+  /**
+   * Finds a safe coordinate to touch when an ad hides its × / Skip controls until the screen is
+   * touched. Avoids small CTA install buttons and prefers VideoView/PlayerView or micro-swipe on
+   * clickable ad surfaces so link clicks are not triggered.
+   */
+  fun findSafeRevealTouchPoint(
+    nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+  ): RevealTouchAction {
+    val screenArea = screenWidth.toLong() * screenHeight.toLong()
+    val smallClickableRects =
+      nodes.values
+        .filter {
+          it.isVisibleToUser &&
+            it.isClickable &&
+            it.bounds.area in 100L..(screenArea * 0.35f).toLong()
+        }
+        .map { it.bounds }
+
+    // 1. Prefer an explicit video player surface not covered by a small CTA button
+    val videoNode =
+      nodes.values.firstOrNull { node ->
+        node.isVisibleToUser &&
+          node.bounds.area >= (screenArea * 0.30f).toLong() &&
+          (node.className.contains("VideoView", ignoreCase = true) ||
+            node.className.contains("PlayerView", ignoreCase = true) ||
+            node.className.contains("SurfaceView", ignoreCase = true) ||
+            node.className.contains("TextureView", ignoreCase = true))
+      }
+    if (videoNode != null) {
+      val vx = videoNode.bounds.centerX.toFloat().coerceIn(screenWidth * 0.2f, screenWidth * 0.8f)
+      val vy =
+        (videoNode.bounds.top + videoNode.bounds.height * 0.35f)
+          .coerceIn(screenHeight * 0.15f, screenHeight * 0.55f)
+      val hitsSmallButton = smallClickableRects.any { r -> vx.toInt() in r.left..r.right && vy.toInt() in r.top..r.bottom }
+      if (!hitsSmallButton) {
+        return RevealTouchAction(vx, vy, useMicroSwipe = false)
+      }
+    }
+
+    // 2. Try neutral spots in the upper-middle area avoiding any CTA buttons
+    val probePoints =
+      listOf(
+        0.50f to 0.18f,
+        0.22f to 0.32f,
+        0.78f to 0.32f,
+        0.50f to 0.38f,
+      )
+    for ((nx, ny) in probePoints) {
+      val px = (screenWidth * nx).toInt()
+      val py = (screenHeight * ny).toInt()
+      val hitsSmallButton = smallClickableRects.any { r -> px in r.left..r.right && py in r.top..r.bottom }
+      if (!hitsSmallButton) {
+        val insideFullClickable =
+          nodes.values.any {
+            it.isVisibleToUser &&
+              it.isClickable &&
+              it.bounds.area > (screenArea * 0.45f).toLong() &&
+              px in it.bounds.left..it.bounds.right &&
+              py in it.bounds.top..it.bounds.bottom
+          }
+        return RevealTouchAction(
+          x = px.toFloat(),
+          y = py.toFloat(),
+          useMicroSwipe = insideFullClickable,
+        )
+      }
+    }
+
+    // 3. Fallback: gentle micro-swipe in upper-middle area to trigger touch listeners without click
+    return RevealTouchAction(
+      x = screenWidth * 0.5f,
+      y = screenHeight * 0.22f,
+      useMicroSwipe = true,
+    )
   }
 
   private fun computeCornerScore(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Int {
     val normX = bounds.centerX.toFloat() / screenWidth
     val normY = bounds.centerY.toFloat() / screenHeight
     val distFromHorizontalEdge = minOf(normX, 1f - normX)
-    val topBonus = if (normY <= 0.16f) 80 else 20
-    val edgeTightness = ((0.25f - distFromHorizontalEdge).coerceAtLeast(0f) * 200f).toInt()
+    val topBonus = if (normY <= 0.22f) 80 else 20
+    val edgeTightness = ((0.28f - distFromHorizontalEdge).coerceAtLeast(0f) * 200f).toInt()
     val aspectPenalty =
-      if (bounds.height > 0 && abs(bounds.width.toFloat() / bounds.height - 1f) > 0.6f) -40 else 20
+      if (bounds.height > 0 && abs(bounds.width.toFloat() / bounds.height - 1f) > 0.8f) -20 else 20
     return topBonus + edgeTightness + aspectPenalty
   }
 }

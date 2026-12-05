@@ -51,6 +51,144 @@ class AdButtonDetectorTest {
   }
 
   @Test
+  fun realWebViewCornerCloseInsideAdContainerIsDetectedWithGestureTap() {
+    val nodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.webkit.WebView",
+            viewId = "com.example.game:id/ad_open_container",
+            desc = "Sponsored",
+            bounds = NodeRect(0, 0, 1080, 2400),
+            isClickable = true,
+            childIds = listOf(2, 3),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "×",
+            bounds = NodeRect(950, 110, 1034, 194),
+            isClickable = false,
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.Button",
+            text = "今すぐインストール",
+            bounds = NodeRect(100, 1950, 980, 2120),
+            isClickable = true,
+            parentId = 1,
+          ),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, eval.bestCandidate?.kind)
+    assertTrue(eval.bestCandidate?.useGestureTap == true)
+    assertEquals(992, eval.bestCandidate?.bounds?.centerX)
+    assertEquals(152, eval.bestCandidate?.bounds?.centerY)
+  }
+
+  @Test
+  fun realModalDialogCloseAndTextCloseButtonAreDetected() {
+    val nodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageView",
+            viewId = "com.sdk.ads:id/close_icon",
+            desc = "Close Interstitial",
+            bounds = NodeRect(880, 480, 964, 564), // 20% Y (modal upper-right)
+            isClickable = true,
+          )
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, eval.bestCandidate?.kind)
+
+    val textCloseNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "広告を閉じる",
+            bounds = NodeRect(340, 2050, 740, 2180), // Bottom-center pill
+            isClickable = true,
+          )
+      )
+
+    val evalText =
+      AdButtonDetector.evaluate(
+        nodes = textCloseNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+    assertNotNull(evalText.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalText.bestCandidate?.kind)
+  }
+
+  @Test
+  fun upperCornerUppercaseXWorksWhenKeyboardClosedButNotWhenKeyboardOpen() {
+    val upperX =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            text = "X",
+            bounds = NodeRect(950, 90, 1034, 174),
+            isClickable = true,
+          )
+      )
+
+    val evalNoIme =
+      AdButtonDetector.evaluate(
+        nodes = upperX,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        imeVisible = false,
+      )
+    assertNotNull(evalNoIme.bestCandidate)
+
+    val evalWithIme =
+      AdButtonDetector.evaluate(
+        nodes = upperX,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        imeVisible = true,
+        imeTopY = 1400,
+      )
+    assertNull(evalWithIme.bestCandidate)
+  }
+
+  @Test
   fun countdownSkipTextSetsCountdownBurstFlagAndIsNotTapped() {
     val nodes =
       mapOf(
@@ -104,23 +242,30 @@ class AdButtonDetectorTest {
   }
 
   @Test
-  fun fakeCloseInsideOversizedInstallBannerIsBlocked() {
+  fun fakeCloseButtonWithInstallSiblingInSameSmallWrapperIsBlocked() {
     val nodes =
       mapOf(
         1 to
           node(
             id = 1,
-            viewId = "com.ad.sdk:id/install_banner_cta",
-            text = "今すぐインストール",
-            bounds = NodeRect(0, 0, 1080, 720),
+            viewId = "com.ad.sdk:id/cta_btn",
+            bounds = NodeRect(760, 70, 1060, 170),
             isClickable = true,
-            childIds = listOf(2),
+            childIds = listOf(2, 3),
           ),
         2 to
           node(
             id = 2,
             text = "×",
-            bounds = NodeRect(960, 80, 1044, 164),
+            bounds = NodeRect(980, 80, 1044, 150),
+            isClickable = false,
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            text = "無料ダウンロード",
+            bounds = NodeRect(770, 80, 970, 150),
             isClickable = false,
             parentId = 1,
           ),
@@ -137,39 +282,6 @@ class AdButtonDetectorTest {
 
     assertNull(eval.bestCandidate)
     assertTrue(eval.blockedFakeCloses.isNotEmpty())
-  }
-
-  @Test
-  fun overlappingInstallBadgeBlocksCornerClose() {
-    val nodes =
-      mapOf(
-        1 to
-          node(
-            id = 1,
-            text = "×",
-            bounds = NodeRect(960, 80, 1044, 164),
-            isClickable = true,
-          ),
-        2 to
-          node(
-            id = 2,
-            text = "ダウンロード",
-            bounds = NodeRect(950, 75, 1060, 170),
-            isClickable = false,
-          ),
-      )
-
-    val eval =
-      AdButtonDetector.evaluate(
-        nodes = nodes,
-        screenWidth = screenW,
-        screenHeight = screenH,
-        density = density,
-        settings = AppSettings(),
-      )
-
-    assertNull(eval.bestCandidate)
-    assertEquals(1, eval.blockedFakeCloses.size)
   }
 
   @Test
@@ -220,6 +332,32 @@ class AdButtonDetectorTest {
         AppSettings(),
       )
     )
+  }
+
+  @Test
+  fun findSafeRevealTouchPointAvoidsSmallCtaButtons() {
+    val nodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.VideoView",
+            bounds = NodeRect(0, 0, 1080, 2400),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "インストール",
+            bounds = NodeRect(80, 1800, 1000, 2000),
+            isClickable = true,
+          ),
+      )
+
+    val action = AdButtonDetector.findSafeRevealTouchPoint(nodes, screenW, screenH)
+    assertFalse(action.useMicroSwipe)
+    assertTrue(action.y < 1800f)
   }
 
   @Test

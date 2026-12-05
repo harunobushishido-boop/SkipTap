@@ -260,6 +260,7 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
               onPrioritizeSkipChange = viewModel::setPrioritizeSkipButtons,
               onAdaptiveBurstChange = viewModel::setAdaptiveBurstScan,
               onLearnTrapChange = viewModel::setLearnTrapCoordinates,
+              onAutoTouchRevealChange = viewModel::setAutoTouchToRevealClose,
               onCloseButtonModeChange = viewModel::setCloseButtonMode,
               onRedirectGuardModeChange = viewModel::setRedirectGuardMode,
               onVisualFallbackChange = { enabled ->
