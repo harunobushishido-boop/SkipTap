@@ -38,6 +38,7 @@ data class UiNodeSnapshot(
 enum class CandidateKind {
   SKIP_BUTTON,
   VERIFIED_CLOSE_BUTTON,
+  TRIMA_ACTION,
 }
 
 data class TapCandidate(
@@ -48,6 +49,7 @@ data class TapCandidate(
   val bounds: NodeRect,
   val score: Int,
   val useGestureTap: Boolean = false,
+  val actionTag: String = "",
 )
 
 data class BlockedFakeCandidate(
@@ -284,6 +286,10 @@ object AdButtonDetector {
     return keyboardPackageHints.any { packageName.contains(it, ignoreCase = true) }
   }
 
+  fun isTrimaPackage(packageName: String): Boolean {
+    return packageName.contains("trima", ignoreCase = true)
+  }
+
   fun shouldMonitorPackage(packageName: String, ownPackageName: String, settings: AppSettings): Boolean {
     if (packageName.isBlank() || packageName == ownPackageName) return false
     if (packageName == "com.android.systemui" || packageName == "android") return false
@@ -428,7 +434,9 @@ object AdButtonDetector {
     settings: AppSettings,
     imeVisible: Boolean = false,
     imeTopY: Int? = null,
+    activePackage: String = "",
     isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean = { _, _ -> false },
+    randomCardPicker: (count: Int) -> Int = { count -> kotlin.random.Random.nextInt(count) },
   ): DetectionEvaluation {
     if (nodes.isEmpty() || screenWidth <= 0 || screenHeight <= 0) {
       return DetectionEvaluation(null, emptyList(), adContextDetected = false, countdownDetected = false)
@@ -644,6 +652,18 @@ object AdButtonDetector {
       }
     }
 
+    if (candidates.isEmpty() && settings.trimaAutoPlayEnabled && !imeVisible) {
+      evaluateTrimaActions(
+        nodes = nodes,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        settings = settings,
+        activePackage = activePackage,
+        isCoordinateTrapped = isCoordinateTrapped,
+        randomCardPicker = randomCardPicker,
+      )?.let { candidates.add(it) }
+    }
+
     val best = candidates.maxByOrNull { it.score }
     return DetectionEvaluation(
       bestCandidate = best,
@@ -651,6 +671,260 @@ object AdButtonDetector {
       adContextDetected = adContextDetected,
       countdownDetected = countdownDetected,
     )
+  }
+
+  private fun evaluateTrimaActions(
+    nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    settings: AppSettings,
+    activePackage: String,
+    isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean,
+    randomCardPicker: (count: Int) -> Int,
+  ): TapCandidate? {
+    val screenArea = screenWidth.toLong() * screenHeight.toLong()
+    val inTrimaApp = isTrimaPackage(activePackage)
+
+    // 1. Check 10x Card Random Game FIRST if card game context is visible
+    if (settings.trimaAutoCardGame) {
+      val cardGameContext =
+        nodes.values.any { node ->
+          if (!node.isVisibleToUser) return@any false
+          val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+          (norm.contains("10倍") &&
+            (norm.contains("カード") || norm.contains("選") || norm.contains("どれか") || norm.contains("チャンス") || norm.contains("チャレンジ"))) ||
+            norm.contains("カードを選") ||
+            norm.contains("カードを1枚") ||
+            norm.contains("好きなカード") ||
+            norm.contains("どれか1枚")
+        }
+
+      if (cardGameContext) {
+        val explicitCardButtons = mutableListOf<TapCandidate>()
+        val visualCardTiles = mutableListOf<UiNodeSnapshot>()
+
+        for (node in nodes.values) {
+          if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
+          if (node.bounds.width <= 4 || node.bounds.height <= 4) continue
+          if (node.bounds.centerX !in 0..screenWidth || node.bounds.centerY !in 0..screenHeight) continue
+          if (isKeyboardNode(node, nodes)) continue
+
+          val combinedText = collectSubtreeText(node, nodes)
+          val norm = combinedText.replace(Regex("\\s+"), "").lowercase()
+
+          // Explicit labeled card button or start button (exclude non-clickable instruction headers)
+          val clickable =
+            if (node.isClickable) node
+            else resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+          val isInstructionHeader =
+            norm.contains("選ぼう") ||
+              norm.contains("選んで") ||
+              norm.contains("してください") ||
+              norm.contains("タップして") ||
+              norm.contains("！") ||
+              norm.contains("。")
+          if (
+            norm.isNotEmpty() &&
+              norm.length <= 20 &&
+              !isInstructionHeader &&
+              (clickable != null || isInsideWebView(node, nodes)) &&
+              !norm.contains("閉じる") &&
+              !norm.contains("スキップ") &&
+              !norm.contains("キャンセル") &&
+              !norm.contains("やめる") &&
+              !norm.contains("ルール") &&
+              !norm.contains("詳細") &&
+              (norm == "カード" ||
+                norm == "?" ||
+                norm == "？" ||
+                norm.contains("カードを引") ||
+                norm.contains("カードを選") ||
+                (norm.contains("10倍") && (norm.contains("カード") || norm.contains("選") || norm.contains("引"))))
+          ) {
+            val bounds = clickable?.bounds ?: node.bounds
+            if (bounds.area <= (screenArea * 0.40f).toLong() &&
+              (!settings.learnTrapCoordinates || !isCoordinateTrapped(bounds.centerX, bounds.centerY))
+            ) {
+              explicitCardButtons.add(
+                TapCandidate(
+                  nodeId = node.id,
+                  clickableNodeId = clickable?.id,
+                  kind = CandidateKind.TRIMA_ACTION,
+                  label = combinedText.ifEmpty { "10倍カード" },
+                  bounds = bounds,
+                  score = 385,
+                  useGestureTap = clickable == null,
+                  actionTag = "card_game",
+                )
+              )
+            }
+          }
+
+          // Visual unlabeled clickable card tiles in the middle playfield
+          if (node.isClickable && (inTrimaApp || cardGameContext)) {
+            val wRatio = node.bounds.width.toFloat() / screenWidth
+            val hRatio = node.bounds.height.toFloat() / screenHeight
+            val cyRatio = node.bounds.centerY.toFloat() / screenHeight
+            val isCardSized =
+              wRatio in 0.13f..0.46f &&
+                hRatio in 0.10f..0.42f &&
+                cyRatio in 0.22f..0.84f
+            val notControlButton =
+              !norm.contains("閉じる") &&
+                !norm.contains("スキップ") &&
+                !norm.contains("再チャレンジ") &&
+                !norm.contains("動画を見て") &&
+                !norm.contains("戻る") &&
+                !norm.contains("設定") &&
+                norm.length <= 12
+            if (
+              isCardSized &&
+                notControlButton &&
+                (!settings.learnTrapCoordinates || !isCoordinateTrapped(node.bounds.centerX, node.bounds.centerY))
+            ) {
+              visualCardTiles.add(node)
+            }
+          }
+        }
+
+        if (explicitCardButtons.isNotEmpty()) {
+          val distinct = explicitCardButtons.distinctBy { "${it.bounds.centerX},${it.bounds.centerY}" }
+          val chosenIndex = randomCardPicker(distinct.size).coerceIn(0, distinct.lastIndex)
+          return distinct[chosenIndex]
+        }
+
+        // Deduplicate nested clickable wrappers inside the same card bounds
+        val distinctTiles =
+          visualCardTiles.filter { tile ->
+            visualCardTiles.none { other ->
+              other.id != tile.id &&
+                other.parentId == tile.id &&
+                other.bounds.area >= tile.bounds.area * 0.7f
+            }
+          }
+        if (distinctTiles.size in 2..6) {
+          val chosenIndex = randomCardPicker(distinctTiles.size).coerceIn(0, distinctTiles.lastIndex)
+          val chosen = distinctTiles[chosenIndex]
+          return TapCandidate(
+            nodeId = chosen.id,
+            clickableNodeId = chosen.id,
+            kind = CandidateKind.TRIMA_ACTION,
+            label = "10倍カード #${chosenIndex + 1}",
+            bounds = chosen.bounds,
+            score = 380,
+            useGestureTap = false,
+            actionTag = "card_game",
+          )
+        }
+      }
+    }
+
+    // 2. Check "再チャレンジ" and "動画を見て60+カプセル獲得" buttons
+    val actionCandidates = mutableListOf<TapCandidate>()
+    for (node in nodes.values) {
+      if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
+      if (node.bounds.width <= 4 || node.bounds.height <= 4) continue
+      if (node.bounds.centerX !in 0..screenWidth || node.bounds.centerY !in 0..screenHeight) continue
+      if (isKeyboardNode(node, nodes)) continue
+
+      // Evaluate either clickable container (with aggregated child texts) or leaf text with clickable parent
+      val aggregatedText =
+        if (node.isClickable && node.bounds.area <= (screenArea * 0.35f).toLong()) {
+          collectSubtreeText(node, nodes)
+        } else {
+          "${node.text} ${node.contentDescription}".trim()
+        }
+      if (aggregatedText.isBlank() || aggregatedText.length > 48) continue
+
+      val norm = aggregatedText.replace(Regex("\\s+"), "").lowercase()
+      if (
+        norm.contains("しない") ||
+          norm.contains("キャンセル") ||
+          norm.contains("やめる") ||
+          norm.contains("あとで") ||
+          norm.contains("獲得しました") ||
+          norm.contains("獲得履歴") ||
+          norm.contains("上限") ||
+          norm.contains("準備中") ||
+          hasDirectDangerCta(node)
+      ) {
+        continue
+      }
+
+      val clickableTarget =
+        if (node.isClickable) node
+        else resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+      if (clickableTarget == null) continue
+      if (clickableTarget.bounds.area > (screenArea * 0.35f).toLong()) continue
+      if (
+        settings.learnTrapCoordinates &&
+          isCoordinateTrapped(clickableTarget.bounds.centerX, clickableTarget.bounds.centerY)
+      ) {
+        continue
+      }
+
+      if (settings.trimaAutoRetry && norm.contains("再チャレンジ")) {
+        actionCandidates.add(
+          TapCandidate(
+            nodeId = node.id,
+            clickableNodeId = clickableTarget.id,
+            kind = CandidateKind.TRIMA_ACTION,
+            label = aggregatedText,
+            bounds = clickableTarget.bounds,
+            score = 360,
+            useGestureTap = false,
+            actionTag = "retry",
+          )
+        )
+        continue
+      }
+
+      val isWatchCapsuleMatch =
+        (norm.contains("動画を見て") &&
+          (norm.contains("カプセル") || norm.contains("獲得") || norm.contains("マイル") || norm.contains("60+"))) ||
+          norm.contains("60+カプセル獲得") ||
+          (inTrimaApp && norm.contains("カプセル獲得"))
+
+      if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch) {
+        actionCandidates.add(
+          TapCandidate(
+            nodeId = node.id,
+            clickableNodeId = clickableTarget.id,
+            kind = CandidateKind.TRIMA_ACTION,
+            label = aggregatedText,
+            bounds = clickableTarget.bounds,
+            score = 340,
+            useGestureTap = false,
+            actionTag = "watch_capsule",
+          )
+        )
+      }
+    }
+
+    return actionCandidates.maxByOrNull { it.score }
+  }
+
+  private fun collectSubtreeText(
+    root: UiNodeSnapshot,
+    nodes: Map<Int, UiNodeSnapshot>,
+  ): String {
+    val parts = mutableListOf<String>()
+    val queue = ArrayDeque<Pair<Int, Int>>()
+    queue.add(root.id to 0)
+    var visited = 0
+    while (queue.isNotEmpty() && visited < 12) {
+      val (id, depth) = queue.removeFirst()
+      val n = nodes[id] ?: continue
+      visited++
+      val t = n.text.trim()
+      val d = n.contentDescription.trim()
+      if (t.isNotEmpty()) parts.add(t)
+      else if (d.isNotEmpty()) parts.add(d)
+      if (depth < 3) {
+        for (cid in n.childIds) queue.add(cid to depth + 1)
+      }
+    }
+    return parts.distinct().joinToString(" ").trim()
   }
 
   private fun matchesSkipKeyword(value: String, customSkips: List<String>): Boolean {

@@ -155,6 +155,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAutoTouchToRevealClose(enabled: Boolean) = repository.setAutoTouchToRevealClose(enabled)
 
+  fun setTrimaAutoPlayEnabled(enabled: Boolean) = repository.setTrimaAutoPlayEnabled(enabled)
+
+  fun setTrimaAutoWatchCapsule(enabled: Boolean) = repository.setTrimaAutoWatchCapsule(enabled)
+
+  fun setTrimaAutoRetry(enabled: Boolean) = repository.setTrimaAutoRetry(enabled)
+
+  fun setTrimaAutoCardGame(enabled: Boolean) = repository.setTrimaAutoCardGame(enabled)
+
   fun applyPerformanceProfile(profile: com.example.data.PerformanceProfile) =
     repository.applyPerformanceProfile(profile)
 

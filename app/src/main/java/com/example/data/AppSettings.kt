@@ -39,6 +39,7 @@ enum class LogEventType {
   RETURNED_FROM_REDIRECT,
   VISUAL_GESTURE_TAP,
   TRAP_LEARNED,
+  TRIMA_ACTION,
   INFO,
 }
 
@@ -56,6 +57,7 @@ data class DetectionStats(
   val fakeCloseBlockedCount: Int = 0,
   val redirectReturnedCount: Int = 0,
   val trapsLearnedCount: Int = 0,
+  val trimaActionCount: Int = 0,
 )
 
 data class ServiceRuntimeState(
@@ -84,6 +86,10 @@ data class AppSettings(
   val adaptiveBurstScan: Boolean = true,
   val learnTrapCoordinates: Boolean = true,
   val autoTouchToRevealClose: Boolean = true,
+  val trimaAutoPlayEnabled: Boolean = true,
+  val trimaAutoWatchCapsule: Boolean = true,
+  val trimaAutoRetry: Boolean = true,
+  val trimaAutoCardGame: Boolean = true,
   val closeButtonMode: CloseButtonMode = CloseButtonMode.STRICT_VERIFIED_CLOSE,
   val redirectGuardMode: RedirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP,
   val visualFallbackEnabled: Boolean = false,

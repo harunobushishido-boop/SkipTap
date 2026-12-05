@@ -55,6 +55,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
   @Volatile private var currentForegroundPackage: String = ""
   @Volatile private var lastBlockedSignature: String = ""
   @Volatile private var lastBlockedLoggedMs: Long = 0L
+  @Volatile private var lastTrimaActionMs: Long = 0L
+  @Volatile private var lastTrimaSignature: String = ""
 
   private val adActivityClassHints =
     listOf(
@@ -310,6 +312,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             settings = settings,
             imeVisible = imeVisible,
             imeTopY = imeTopY,
+            activePackage = activePkg,
             isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
           )
 
@@ -341,6 +344,13 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
         val candidate = evaluation.bestCandidate
         if (candidate != null) {
+          if (
+            candidate.kind == CandidateKind.TRIMA_ACTION &&
+              ((candidate.actionTag == lastTrimaSignature && now - lastTrimaActionMs < 3500L) ||
+                now - lastTrimaActionMs < 1600L)
+          ) {
+            continue
+          }
           matchedSomething = true
           scheduleDelayedNodeTap(
             activePkg = activePkg,
@@ -528,6 +538,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 settings = settings,
                 imeVisible = imeVisible,
                 imeTopY = imeTopY,
+                activePackage = activePkg,
                 isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
               )
 
@@ -573,18 +584,29 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
 
         if (clicked) {
-          lastTapExecutedMs = System.currentTimeMillis()
+          val tappedNow = System.currentTimeMillis()
+          lastTapExecutedMs = tappedNow
           lastTapPackage = activePkg
           lastTapX = finalCandidate.bounds.centerX
           lastTapY = finalCandidate.bounds.centerY
           lastTapLabel = finalCandidate.label
+          if (finalCandidate.kind == CandidateKind.TRIMA_ACTION) {
+            lastTrimaActionMs = tappedNow
+            lastTrimaSignature = finalCandidate.actionTag
+          }
 
           val eventType =
-            if (finalCandidate.kind == CandidateKind.SKIP_BUTTON) LogEventType.SKIPPED_BUTTON
-            else LogEventType.CLOSED_VERIFIED
+            when (finalCandidate.kind) {
+              CandidateKind.SKIP_BUTTON -> LogEventType.SKIPPED_BUTTON
+              CandidateKind.VERIFIED_CLOSE_BUTTON -> LogEventType.CLOSED_VERIFIED
+              CandidateKind.TRIMA_ACTION -> LogEventType.TRIMA_ACTION
+            }
           val prefix =
-            if (finalCandidate.kind == CandidateKind.SKIP_BUTTON) "スキップ実行"
-            else "正規閉じるタップ"
+            when (finalCandidate.kind) {
+              CandidateKind.SKIP_BUTTON -> "スキップ実行"
+              CandidateKind.VERIFIED_CLOSE_BUTTON -> "正規閉じるタップ"
+              CandidateKind.TRIMA_ACTION -> "トリマ自動操作"
+            }
           repository.recordEvent(eventType, activePkg, "$prefix: 「${finalCandidate.label}」")
           repository.updateRuntimeState {
             it.copy(

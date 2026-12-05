@@ -38,6 +38,10 @@ class SettingsRepository private constructor(private val context: Context) {
     val ADAPTIVE_BURST_SCAN = booleanPreferencesKey("adaptive_burst_scan")
     val LEARN_TRAP_COORDINATES = booleanPreferencesKey("learn_trap_coordinates")
     val AUTO_TOUCH_REVEAL = booleanPreferencesKey("auto_touch_reveal")
+    val TRIMA_AUTO_PLAY = booleanPreferencesKey("trima_auto_play")
+    val TRIMA_AUTO_WATCH_CAPSULE = booleanPreferencesKey("trima_auto_watch_capsule")
+    val TRIMA_AUTO_RETRY = booleanPreferencesKey("trima_auto_retry")
+    val TRIMA_AUTO_CARD_GAME = booleanPreferencesKey("trima_auto_card_game")
     val CLOSE_BUTTON_MODE = stringPreferencesKey("close_button_mode")
     val REDIRECT_GUARD_MODE = stringPreferencesKey("redirect_guard_mode")
     val VISUAL_FALLBACK_ENABLED = booleanPreferencesKey("visual_fallback_enabled")
@@ -52,6 +56,7 @@ class SettingsRepository private constructor(private val context: Context) {
     val STAT_FAKE_BLOCKED_COUNT = intPreferencesKey("stat_fake_blocked_count")
     val STAT_REDIRECT_RETURNED_COUNT = intPreferencesKey("stat_redirect_returned_count")
     val STAT_TRAPS_LEARNED_COUNT = intPreferencesKey("stat_traps_learned_count")
+    val STAT_TRIMA_ACTION_COUNT = intPreferencesKey("stat_trima_action_count")
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -105,6 +110,10 @@ class SettingsRepository private constructor(private val context: Context) {
             adaptiveBurstScan = prefs[Keys.ADAPTIVE_BURST_SCAN] ?: true,
             learnTrapCoordinates = prefs[Keys.LEARN_TRAP_COORDINATES] ?: true,
             autoTouchToRevealClose = prefs[Keys.AUTO_TOUCH_REVEAL] ?: true,
+            trimaAutoPlayEnabled = prefs[Keys.TRIMA_AUTO_PLAY] ?: true,
+            trimaAutoWatchCapsule = prefs[Keys.TRIMA_AUTO_WATCH_CAPSULE] ?: true,
+            trimaAutoRetry = prefs[Keys.TRIMA_AUTO_RETRY] ?: true,
+            trimaAutoCardGame = prefs[Keys.TRIMA_AUTO_CARD_GAME] ?: true,
             closeButtonMode = closeMode,
             redirectGuardMode = redirectMode,
             visualFallbackEnabled = prefs[Keys.VISUAL_FALLBACK_ENABLED] ?: false,
@@ -130,6 +139,7 @@ class SettingsRepository private constructor(private val context: Context) {
             fakeCloseBlockedCount = prefs[Keys.STAT_FAKE_BLOCKED_COUNT] ?: 0,
             redirectReturnedCount = prefs[Keys.STAT_REDIRECT_RETURNED_COUNT] ?: 0,
             trapsLearnedCount = prefs[Keys.STAT_TRAPS_LEARNED_COUNT] ?: 0,
+            trimaActionCount = prefs[Keys.STAT_TRIMA_ACTION_COUNT] ?: 0,
           )
         }
         .collectLatest { loaded -> _stats.value = loaded }
@@ -239,6 +249,22 @@ class SettingsRepository private constructor(private val context: Context) {
         it[Keys.AUTO_TOUCH_REVEAL] = enabled
       }
     }
+  }
+
+  fun setTrimaAutoPlayEnabled(enabled: Boolean) {
+    scope.launch { context.dataStore.edit { it[Keys.TRIMA_AUTO_PLAY] = enabled } }
+  }
+
+  fun setTrimaAutoWatchCapsule(enabled: Boolean) {
+    scope.launch { context.dataStore.edit { it[Keys.TRIMA_AUTO_WATCH_CAPSULE] = enabled } }
+  }
+
+  fun setTrimaAutoRetry(enabled: Boolean) {
+    scope.launch { context.dataStore.edit { it[Keys.TRIMA_AUTO_RETRY] = enabled } }
+  }
+
+  fun setTrimaAutoCardGame(enabled: Boolean) {
+    scope.launch { context.dataStore.edit { it[Keys.TRIMA_AUTO_CARD_GAME] = enabled } }
   }
 
   fun setCloseButtonMode(mode: CloseButtonMode) {
@@ -359,6 +385,10 @@ class SettingsRepository private constructor(private val context: Context) {
             prefs[Keys.STAT_TRAPS_LEARNED_COUNT] =
               (prefs[Keys.STAT_TRAPS_LEARNED_COUNT] ?: 0) + 1
           }
+          LogEventType.TRIMA_ACTION -> {
+            prefs[Keys.STAT_TRIMA_ACTION_COUNT] =
+              (prefs[Keys.STAT_TRIMA_ACTION_COUNT] ?: 0) + 1
+          }
           LogEventType.INFO -> Unit
         }
       }
@@ -377,6 +407,7 @@ class SettingsRepository private constructor(private val context: Context) {
         prefs[Keys.STAT_FAKE_BLOCKED_COUNT] = 0
         prefs[Keys.STAT_REDIRECT_RETURNED_COUNT] = 0
         prefs[Keys.STAT_TRAPS_LEARNED_COUNT] = 0
+        prefs[Keys.STAT_TRIMA_ACTION_COUNT] = 0
       }
     }
   }

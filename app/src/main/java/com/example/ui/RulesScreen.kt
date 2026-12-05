@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardHide
@@ -64,6 +65,10 @@ fun RulesScreen(
   onAdaptiveBurstChange: (Boolean) -> Unit,
   onLearnTrapChange: (Boolean) -> Unit,
   onAutoTouchRevealChange: (Boolean) -> Unit,
+  onTrimaAutoPlayChange: (Boolean) -> Unit,
+  onTrimaWatchCapsuleChange: (Boolean) -> Unit,
+  onTrimaRetryChange: (Boolean) -> Unit,
+  onTrimaCardGameChange: (Boolean) -> Unit,
   onCloseButtonModeChange: (CloseButtonMode) -> Unit,
   onRedirectGuardModeChange: (RedirectGuardMode) -> Unit,
   onVisualFallbackChange: (Boolean) -> Unit,
@@ -361,6 +366,99 @@ fun RulesScreen(
                   onValueChange = onVisualThresholdChange,
                   valueRange = 0.65f..0.95f,
                   modifier = Modifier.testTag("visual_threshold_slider"),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // 4.5. Trima (トリマ) Automation
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.AutoAwesome,
+          title = "トリマ (Trima) 自動操作",
+          subtitle = "カプセル獲得・再チャレンジ・10倍カードランダムゲームを自動実行します",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("トリマ自動操作を有効化", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "広告スキップがない通常画面でのみトリマ操作を自動実行します",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.trimaAutoPlayEnabled,
+                onCheckedChange = onTrimaAutoPlayChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_auto_play_switch"),
+              )
+            }
+
+            if (settings.trimaAutoPlayEnabled) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("「動画を見て60+カプセル獲得」を自動タップ", style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    "カプセル画面の獲得ボタンを自動で押して動画再生を開始",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.trimaAutoWatchCapsule,
+                  onCheckedChange = onTrimaWatchCapsuleChange,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_watch_capsule_switch"),
+                )
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("「再チャレンジ」を自動タップ", style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    "カプセル出現時の再チャレンジボタンを自動タップ（「しない」等は除外）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.trimaAutoRetry,
+                  onCheckedChange = onTrimaRetryChange,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_retry_switch"),
+                )
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("10倍ランダムカードゲームを自動選択", style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    "カプセル10当選時のカード選択ゲームでカードをランダムに1枚自動タップ",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.trimaAutoCardGame,
+                  onCheckedChange = onTrimaCardGameChange,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_card_game_switch"),
                 )
               }
             }

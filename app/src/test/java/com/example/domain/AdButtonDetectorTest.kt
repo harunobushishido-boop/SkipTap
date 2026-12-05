@@ -497,6 +497,187 @@ class AdButtonDetectorTest {
     assertEquals(VisualIconType.SKIP_CHEVRON, match?.type)
   }
 
+  @Test
+  fun trimaWatchCapsuleButtonSingleAndSplitTextViewsAreDetected() {
+    val singleButton =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "動画を見て60+カプセル獲得",
+            bounds = NodeRect(120, 1400, 960, 1540),
+            isClickable = true,
+          )
+      )
+
+    val evalSingle =
+      AdButtonDetector.evaluate(
+        nodes = singleButton,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalSingle.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalSingle.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalSingle.bestCandidate?.actionTag)
+
+    val splitContainer =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.LinearLayout",
+            bounds = NodeRect(120, 1400, 960, 1560),
+            isClickable = true,
+            childIds = listOf(2, 3),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "動画を見て",
+            bounds = NodeRect(200, 1420, 880, 1470),
+            isClickable = false,
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "60+カプセル獲得",
+            bounds = NodeRect(200, 1480, 880, 1540),
+            isClickable = false,
+            parentId = 1,
+          ),
+      )
+
+    val evalSplit =
+      AdButtonDetector.evaluate(
+        nodes = splitContainer,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalSplit.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalSplit.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalSplit.bestCandidate?.actionTag)
+    assertEquals(1, evalSplit.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun trimaRetryButtonIsTappedWhileNegativeOptionIsIgnored() {
+    val nodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            text = "再チャレンジしない",
+            bounds = NodeRect(140, 1750, 940, 1860),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            text = "再チャレンジ",
+            bounds = NodeRect(140, 1550, 940, 1690),
+            isClickable = true,
+          ),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
+    assertEquals("retry", eval.bestCandidate?.actionTag)
+    assertEquals(2, eval.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun trimaTenXCardGamePicksRandomCardTileAndRespectsSkipPriority() {
+    val cardGameNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "10倍カードを選ぼう！",
+            bounds = NodeRect(140, 320, 940, 420),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(100, 900, 380, 1300),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(400, 900, 680, 1300),
+            isClickable = true,
+          ),
+        4 to
+          node(
+            id = 4,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(700, 900, 980, 1300),
+            isClickable = true,
+          ),
+      )
+
+    val evalCard =
+      AdButtonDetector.evaluate(
+        nodes = cardGameNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+        randomCardPicker = { _ -> 1 },
+      )
+
+    assertNotNull(evalCard.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalCard.bestCandidate?.kind)
+    assertEquals("card_game", evalCard.bestCandidate?.actionTag)
+    assertEquals(3, evalCard.bestCandidate?.clickableNodeId)
+
+    // If an actual ad skip button is also present, ad skip always takes priority
+    val withAdSkip =
+      cardGameNodes +
+        (5 to
+          node(
+            id = 5,
+            text = "広告をスキップ",
+            bounds = NodeRect(760, 1950, 1040, 2060),
+            isClickable = true,
+          ))
+    val evalSkipPriority =
+      AdButtonDetector.evaluate(
+        nodes = withAdSkip,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertEquals(CandidateKind.SKIP_BUTTON, evalSkipPriority.bestCandidate?.kind)
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",

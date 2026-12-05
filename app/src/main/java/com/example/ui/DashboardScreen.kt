@@ -98,6 +98,7 @@ fun DashboardScreen(
           isFloatingEnabled = uiState.settings.isFloatingControllerEnabled,
           statusMessage = uiState.runtime.lastStatusMessage,
           activeTrapsCount = uiState.runtime.activeTrapsCount,
+          trimaActionCount = uiState.stats.trimaActionCount,
           lastHostPackage = uiState.runtime.lastHostPackage,
           onToggleDetection = onToggleDetection,
           onToggleFloatingController = onToggleFloatingController,
@@ -217,6 +218,7 @@ private fun HeroStatusCard(
   isFloatingEnabled: Boolean,
   statusMessage: String,
   activeTrapsCount: Int,
+  trimaActionCount: Int,
   lastHostPackage: String,
   onToggleDetection: (Boolean) -> Unit,
   onToggleFloatingController: (Boolean) -> Unit,
@@ -353,7 +355,7 @@ private fun HeroStatusCard(
         }
       }
 
-      if (lastHostPackage.isNotBlank() || activeTrapsCount > 0) {
+      if (lastHostPackage.isNotBlank() || activeTrapsCount > 0 || trimaActionCount > 0) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -382,6 +384,19 @@ private fun HeroStatusCard(
                 text = "学習ブロック中: ${activeTrapsCount}箇所",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+          }
+          if (trimaActionCount > 0) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+            ) {
+              Text(
+                text = "トリマ自動: ${trimaActionCount}回",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               )
             }
@@ -751,7 +766,7 @@ private fun ActivityLogRow(entry: ActivityLogEntry) {
       LogEventType.SKIPPED_BUTTON, LogEventType.VISUAL_GESTURE_TAP -> MaterialTheme.colorScheme.primary
       LogEventType.CLOSED_VERIFIED -> MaterialTheme.colorScheme.secondary
       LogEventType.BLOCKED_FAKE_CLOSE, LogEventType.TRAP_LEARNED -> MaterialTheme.colorScheme.error
-      LogEventType.RETURNED_FROM_REDIRECT -> MaterialTheme.colorScheme.tertiary
+      LogEventType.RETURNED_FROM_REDIRECT, LogEventType.TRIMA_ACTION -> MaterialTheme.colorScheme.tertiary
       LogEventType.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -763,6 +778,7 @@ private fun ActivityLogRow(entry: ActivityLogEntry) {
       LogEventType.BLOCKED_FAKE_CLOSE -> "BLOCKED"
       LogEventType.TRAP_LEARNED -> "TRAP"
       LogEventType.RETURNED_FROM_REDIRECT -> "BACK"
+      LogEventType.TRIMA_ACTION -> "TRIMA"
       LogEventType.INFO -> "INFO"
     }
 
