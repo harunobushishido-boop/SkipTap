@@ -1,6 +1,7 @@
 package com.example.data
 
 enum class FilterMode {
+  TRIMA_ONLY,
   ALL_APPS,
   WHITELIST,
   BLACKLIST,
@@ -85,7 +86,7 @@ data class AppSettings(
   val prioritizeSkipButtons: Boolean = true,
   val adaptiveBurstScan: Boolean = true,
   val learnTrapCoordinates: Boolean = true,
-  val autoTouchToRevealClose: Boolean = true,
+  val autoTouchToRevealClose: Boolean = false,
   val trimaAutoPlayEnabled: Boolean = true,
   val trimaAutoWatchCapsule: Boolean = true,
   val trimaAutoRetry: Boolean = true,
@@ -94,7 +95,7 @@ data class AppSettings(
   val redirectGuardMode: RedirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP,
   val visualFallbackEnabled: Boolean = false,
   val visualMatchThreshold: Float = 0.76f,
-  val filterMode: FilterMode = FilterMode.ALL_APPS,
+  val filterMode: FilterMode = FilterMode.TRIMA_ONLY,
   val selectedPackages: Set<String> = emptySet(),
   val customSkipKeywords: Set<String> =
     setOf("スキップ", "広告をスキップ", "動画をスキップ", "Skip", "Skip Ad", ">>"),

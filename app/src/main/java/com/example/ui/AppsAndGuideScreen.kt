@@ -101,7 +101,8 @@ fun AppsAndGuideScreen(
                 Text(
                   text =
                     when (filterMode) {
-                      FilterMode.ALL_APPS -> "全アプリを対象に自動検出（キーボード・システムUIは常時除外）"
+                      FilterMode.TRIMA_ONLY -> "トリマ (Trima) でのみ自動操作を実行（他アプリ・SkipTap本体には反応しません）"
+                      FilterMode.ALL_APPS -> "全アプリを対象に自動検出（キーボード・SkipTap本体・システムUIは常時除外）"
                       FilterMode.WHITELIST -> "選択したアプリのみ自動スキップを実行 (${selectedPackages.size}件選択中)"
                       FilterMode.BLACKLIST -> "選択したアプリでは自動スキップを停止 (${selectedPackages.size}件除外中)"
                     },
@@ -114,9 +115,10 @@ fun AppsAndGuideScreen(
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
               val modes =
                 listOf(
+                  FilterMode.TRIMA_ONLY to "トリマ専用",
                   FilterMode.ALL_APPS to "全アプリ",
-                  FilterMode.WHITELIST to "ホワイトリスト",
-                  FilterMode.BLACKLIST to "ブラックリスト",
+                  FilterMode.WHITELIST to "指定のみ",
+                  FilterMode.BLACKLIST to "除外指定",
                 )
               modes.forEachIndexed { index, (mode, label) ->
                 SegmentedButton(
@@ -130,7 +132,7 @@ fun AppsAndGuideScreen(
               }
             }
 
-            if (filterMode != FilterMode.ALL_APPS) {
+            if (filterMode == FilterMode.WHITELIST || filterMode == FilterMode.BLACKLIST) {
               OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -144,7 +146,7 @@ fun AppsAndGuideScreen(
         }
       }
 
-      if (filterMode != FilterMode.ALL_APPS) {
+      if (filterMode == FilterMode.WHITELIST || filterMode == FilterMode.BLACKLIST) {
         if (uiState.appsLoading) {
           item {
             Box(

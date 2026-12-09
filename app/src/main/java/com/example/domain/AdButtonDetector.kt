@@ -307,8 +307,11 @@ object AdButtonDetector {
       "アプリを入手",
       "無料ダウンロード",
       "詳しくはこちら",
-      "公式サイトへ",
+      "詳細はこちら",
+      "もっと見る",
+      "公式サイト",
       "購入する",
+      "詳細",
     )
 
   private val adContextIndicators =
@@ -391,6 +394,7 @@ object AdButtonDetector {
     if (packageName == "com.android.systemui" || packageName == "android") return false
     if (isKeyboardPackage(packageName)) return false
     return when (settings.filterMode) {
+      FilterMode.TRIMA_ONLY -> isTrimaPackage(packageName)
       FilterMode.ALL_APPS -> true
       FilterMode.WHITELIST -> settings.selectedPackages.contains(packageName)
       FilterMode.BLACKLIST -> !settings.selectedPackages.contains(packageName)
@@ -820,11 +824,12 @@ object AdButtonDetector {
             "${n.text} ${n.contentDescription}".contains("友達にシェア"))
       }
 
-    // 2.5. Fallback for modern ads whose corner × is a bare ImageView/ImageButton without text/id
+    // Only allow unlabeled top-right corner close on Trima's own reward result popup ("計 20 獲得！"),
+    // NEVER during video ads where corner overlays (mute / ⓘ / ad click layers) trigger redirects!
     if (
       candidates.isEmpty() &&
         !countdownDetected &&
-        (adContextDetected || trimaResultModalContext) &&
+        trimaResultModalContext &&
         !imeVisible &&
         settings.closeButtonMode == CloseButtonMode.STRICT_VERIFIED_CLOSE
     ) {
@@ -852,8 +857,9 @@ object AdButtonDetector {
           randomCardPicker = randomCardPicker,
         )
       if (trimaCandidate != null) {
-        if (trimaCandidate.actionTag == "retry") {
-          // On Trima "10獲得! ガチャWチャンスに挑戦 / 閉じる" dialog, NEVER let "閉じる" override W-chance!
+        if (trimaCandidate.actionTag == "retry" || trimaCandidate.actionTag == "watch_capsule") {
+          // On Trima's own dialogs/home screen ("ガチャWチャンスに挑戦" or "動画を見て 60+ 獲得"),
+          // never let a bottom banner's × or dialog's 閉じる block the primary Trima action!
           candidates.removeAll { it.kind == CandidateKind.VERIFIED_CLOSE_BUTTON }
         }
         if (candidates.none { it.kind == CandidateKind.SKIP_BUTTON }) {
@@ -1124,10 +1130,14 @@ object AdButtonDetector {
 
       val isWatchCapsuleMatch =
         (norm.contains("動画を見て") &&
-          (norm.contains("カプセル") || norm.contains("獲得") || norm.contains("マイル") || norm.contains("60+"))) ||
+          (norm.contains("カプセル") ||
+            norm.contains("獲得") ||
+            norm.contains("マイル") ||
+            norm.contains("60+") ||
+            (inTrimaApp && norm == "動画を見て"))) ||
           norm.contains("60+カプセル獲得")
 
-      if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch && !hasSkipOrCloseCandidate) {
+      if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch) {
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
@@ -1135,7 +1145,7 @@ object AdButtonDetector {
             kind = CandidateKind.TRIMA_ACTION,
             label = aggregatedText,
             bounds = clickableTarget.bounds,
-            score = 340,
+            score = if (hasTrimaMainNavOrHome) 460 else 340,
             useGestureTap = false,
             actionTag = "watch_capsule",
           )
@@ -1154,7 +1164,7 @@ object AdButtonDetector {
     val queue = ArrayDeque<Pair<Int, Int>>()
     queue.add(root.id to 0)
     var visited = 0
-    while (queue.isNotEmpty() && visited < 12) {
+    while (queue.isNotEmpty() && visited < 28) {
       val (id, depth) = queue.removeFirst()
       val n = nodes[id] ?: continue
       visited++
@@ -1162,7 +1172,7 @@ object AdButtonDetector {
       val d = n.contentDescription.trim()
       if (t.isNotEmpty()) parts.add(t)
       else if (d.isNotEmpty()) parts.add(d)
-      if (depth < 3) {
+      if (depth < 6) {
         for (cid in n.childIds) queue.add(cid to depth + 1)
       }
     }
@@ -1269,9 +1279,9 @@ object AdButtonDetector {
         val areaRatio = current.bounds.area.toFloat() / screenArea.coerceAtLeast(1L)
         val isCompactCornerButton = wRatio <= 0.35f && hRatio <= 0.16f && areaRatio <= 0.055f
         val isWidePillButton =
-          wRatio <= 0.92f &&
-            hRatio <= 0.11f &&
-            areaRatio <= 0.085f &&
+          wRatio <= 0.96f &&
+            hRatio <= 0.14f &&
+            areaRatio <= 0.12f &&
             !current.className.contains("WebView", ignoreCase = true)
         if (isCompactCornerButton || isWidePillButton) {
           return current

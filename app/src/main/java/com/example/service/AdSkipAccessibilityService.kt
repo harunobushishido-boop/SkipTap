@@ -283,6 +283,22 @@ class AdSkipAccessibilityService : AccessibilityService() {
     lastScanTimeMs = now
 
     if (now - lastTapExecutedMs < 900L || now - lastAutoBackMs < 1100L) return
+    if (currentForegroundPackage == packageName) return
+
+    val activeWinPkg =
+      try {
+        rootInActiveWindow?.let { r ->
+          try {
+            r.packageName?.toString().orEmpty()
+          } finally {
+            @Suppress("DEPRECATION")
+            r.recycle()
+          }
+        }.orEmpty()
+      } catch (_: Exception) {
+        ""
+      }
+    if (activeWinPkg == packageName) return
 
     val (imeVisible, imeTopY) = inspectImeWindowState()
     val candidateRoots = collectCandidateWindowRoots()
@@ -298,31 +314,30 @@ class AdSkipAccessibilityService : AccessibilityService() {
     try {
       for (root in candidateRoots) {
         val rawRootPkg = root.packageName?.toString().orEmpty()
-        val activePkg = rawRootPkg.ifBlank { primaryPkg }.ifBlank { "unknown.window" }
-        val isKnownOrAllowedAll =
-          if (activePkg == "unknown.window") settings.filterMode == com.example.data.FilterMode.ALL_APPS
-          else AdButtonDetector.shouldMonitorPackage(activePkg, packageName, settings)
-        if (!isKnownOrAllowedAll) {
+        val activePkg = rawRootPkg.ifBlank { activeWinPkg }
+        if (activePkg.isBlank() || activePkg == packageName) {
+          continue
+        }
+        if (!AdButtonDetector.shouldMonitorPackage(activePkg, packageName, settings)) {
           continue
         }
 
         val snapshot = AdButtonDetector.captureSnapshot(root)
         if (primarySnapshot == null && snapshot.isNotEmpty()) {
           primarySnapshot = snapshot
-          if (rawRootPkg.isNotBlank()) primaryPkg = rawRootPkg
+          primaryPkg = activePkg
         }
 
         val elapsedSinceAdOrTap = now - maxOf(lastTapExecutedMs, lastAdDetectedMs, lastAdActivitySeenMs)
 
         if (
-          activePkg != "unknown.window" &&
-            AdButtonDetector.isInAppExternalLandingPage(
-              nodes = snapshot,
-              currentPackage = activePkg,
-              screenHeight = metrics.heightPixels,
-              settings = settings,
-              lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
-            )
+          AdButtonDetector.isInAppExternalLandingPage(
+            nodes = snapshot,
+            currentPackage = activePkg,
+            screenHeight = metrics.heightPixels,
+            settings = settings,
+            lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
+          )
         ) {
           learnTrapIfTriggeredShortlyAfterTap(settings, now)
           triggerAutoBackWithRecovery(
@@ -447,6 +462,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
           !anyCountdown &&
           !imeVisible &&
           !anyAdContext &&
+          AdButtonDetector.isTrimaPackage(primaryPkg) &&
           settings.trimaAutoPlayEnabled &&
           settings.trimaAutoCardGame &&
           pendingTapJob?.isActive != true &&
@@ -590,9 +606,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
         try {
           for (freshRoot in roots) {
-            val freshRawPkg = freshRoot.packageName?.toString().orEmpty()
-            val freshPkg = freshRawPkg.ifBlank { activePkg }
-            if (activePkg != "unknown.window" && freshPkg != activePkg) continue
+            val freshPkg = freshRoot.packageName?.toString().orEmpty()
+            if (freshPkg.isBlank() || freshPkg == packageName || freshPkg != activePkg) continue
+            if (!AdButtonDetector.shouldMonitorPackage(freshPkg, packageName, settings)) continue
 
             val snapshot = AdButtonDetector.captureSnapshot(freshRoot)
             val freshEval =
@@ -688,7 +704,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
 
         val finalCandidate = liveCandidate ?: initialCandidate
-        if (!clicked && initialCandidate.kind != CandidateKind.TRIMA_ACTION) {
+        if (!clicked && liveCandidate != null && initialCandidate.kind != CandidateKind.TRIMA_ACTION) {
           clicked =
             dispatchGestureTap(
               finalCandidate.bounds.centerX.toFloat(),

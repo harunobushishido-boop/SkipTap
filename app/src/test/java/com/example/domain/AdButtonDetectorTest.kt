@@ -2,6 +2,7 @@ package com.example.domain
 
 import com.example.data.AppSettings
 import com.example.data.CloseButtonMode
+import com.example.data.FilterMode
 import com.example.data.RedirectGuardMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -446,7 +447,11 @@ class AdButtonDetectorTest {
 
   @Test
   fun autoReturnTriggersForExternalRedirectFromHostGameButNotFromLauncher() {
-    val settings = AppSettings(redirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP)
+    val settings =
+      AppSettings(
+        filterMode = FilterMode.ALL_APPS,
+        redirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP,
+      )
 
     assertTrue(
       AdButtonDetector.shouldAutoReturnOnPackageChange(
@@ -465,6 +470,28 @@ class AdButtonDetectorTest {
         ownPackageName = "com.aistudio.skiptap.mrxqkp",
         settings = settings,
         lastAdOrTapElapsedMs = 3_000L,
+      )
+    )
+  }
+
+  @Test
+  fun trimaOnlyModeMonitorsTrimaAndIgnoresSkipTapAndOtherApps() {
+    val settings = AppSettings() // default is FilterMode.TRIMA_ONLY
+    val ownPkg = "com.aistudio.skiptap.mrxqkp"
+
+    assertTrue(AdButtonDetector.shouldMonitorPackage("jp.co.incrementp.trima", ownPkg, settings))
+    assertFalse(AdButtonDetector.shouldMonitorPackage(ownPkg, ownPkg, settings))
+    assertFalse(AdButtonDetector.shouldMonitorPackage("com.example.othergame", ownPkg, settings))
+    assertFalse(AdButtonDetector.shouldMonitorPackage("com.android.chrome", ownPkg, settings))
+
+    // Redirect back from Play Store / Chrome to Trima still works
+    assertTrue(
+      AdButtonDetector.shouldAutoReturnOnPackageChange(
+        previousHostPackage = "jp.co.incrementp.trima",
+        newForegroundPackage = "com.android.vending",
+        ownPackageName = ownPkg,
+        settings = settings,
+        lastAdOrTapElapsedMs = 4_000L,
       )
     )
   }
@@ -679,8 +706,8 @@ class AdButtonDetectorTest {
   }
 
   @Test
-  fun unlabeledCornerCloseImageViewIsDetectedInAdContextWhileMuteIsIgnored() {
-    val nodes =
+  fun unlabeledCornerIconsAreIgnoredDuringVideoAdsButWorkOnTrimaResultModal() {
+    val videoCornerNodes =
       mapOf(
         1 to
           node(
@@ -700,31 +727,133 @@ class AdButtonDetectorTest {
           ),
       )
 
-    // Without ad context, unlabeled corner icon must NOT be tapped
-    val evalNoAd =
-      AdButtonDetector.evaluate(
-        nodes = nodes,
-        screenWidth = screenW,
-        screenHeight = screenH,
-        density = density,
-        settings = AppSettings(),
-        inAdContextHint = false,
-      )
-    assertNull(evalNoAd.bestCandidate)
-
-    // With active ad context, corner close icon is detected and mute icon is skipped
+    // During active video ads, unlabeled icons must NOT be guessed (prevents ad playback redirects)
     val evalInAd =
       AdButtonDetector.evaluate(
-        nodes = nodes,
+        nodes = videoCornerNodes,
         screenWidth = screenW,
         screenHeight = screenH,
         density = density,
         settings = AppSettings(),
         inAdContextHint = true,
       )
-    assertNotNull(evalInAd.bestCandidate)
-    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalInAd.bestCandidate?.kind)
-    assertEquals(2, evalInAd.bestCandidate?.clickableNodeId)
+    assertNull(evalInAd.bestCandidate)
+
+    // On Trima's own reward result modal ("計 20 獲得！"), the top-right unlabeled × icon IS tapped
+    val resultModalNodes =
+      videoCornerNodes +
+        (3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "計 20 獲得！",
+            bounds = NodeRect(260, 420, 820, 500),
+            isClickable = false,
+          ))
+    val evalModal =
+      AdButtonDetector.evaluate(
+        nodes = resultModalNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalModal.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalModal.bestCandidate?.kind)
+    assertEquals(2, evalModal.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun trimaHomeWatchButtonBeatsBottomBannerCloseAndIgnoresDetailCta() {
+    val trimaHomeWithBanner =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "マイページ",
+            bounds = NodeRect(860, 2220, 1050, 2320),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.LinearLayout",
+            bounds = NodeRect(60, 1140, 1020, 1290),
+            isClickable = true,
+            childIds = listOf(3, 4, 5),
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "動画を見て",
+            bounds = NodeRect(240, 1170, 480, 1250),
+            parentId = 2,
+          ),
+        4 to
+          node(
+            id = 4,
+            className = "android.widget.TextView",
+            text = "60+",
+            bounds = NodeRect(540, 1170, 660, 1250),
+            parentId = 2,
+          ),
+        5 to
+          node(
+            id = 5,
+            className = "android.widget.TextView",
+            text = "獲得",
+            bounds = NodeRect(720, 1170, 860, 1250),
+            parentId = 2,
+          ),
+        6 to
+          node(
+            id = 6,
+            className = "android.widget.ImageButton",
+            text = "×",
+            bounds = NodeRect(960, 1850, 1040, 1930),
+            isClickable = true,
+          ),
+      )
+
+    val evalHome =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeWithBanner,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalHome.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalHome.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalHome.bestCandidate?.actionTag)
+    assertEquals(2, evalHome.bestCandidate?.clickableNodeId)
+
+    // Ensure "詳細 >" CTA at the bottom of an ad is never treated as a close or skip button
+    val adDetailButton =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "詳細 >",
+            bounds = NodeRect(760, 2180, 1040, 2300),
+            isClickable = true,
+          )
+      )
+    val evalCta =
+      AdButtonDetector.evaluate(
+        nodes = adDetailButton,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNull(evalCta.bestCandidate)
   }
 
   @Test

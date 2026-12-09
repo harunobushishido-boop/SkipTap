@@ -57,6 +57,7 @@ class SettingsRepository private constructor(private val context: Context) {
     val STAT_REDIRECT_RETURNED_COUNT = intPreferencesKey("stat_redirect_returned_count")
     val STAT_TRAPS_LEARNED_COUNT = intPreferencesKey("stat_traps_learned_count")
     val STAT_TRIMA_ACTION_COUNT = intPreferencesKey("stat_trima_action_count")
+    val MIGRATION_TRIMA_ONLY_V1 = booleanPreferencesKey("migration_trima_only_v1")
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,6 +83,16 @@ class SettingsRepository private constructor(private val context: Context) {
 
   init {
     scope.launch {
+      context.dataStore.edit { prefs ->
+        if (prefs[Keys.MIGRATION_TRIMA_ONLY_V1] != true) {
+          prefs[Keys.FILTER_MODE] = FilterMode.TRIMA_ONLY.name
+          prefs[Keys.AUTO_TOUCH_REVEAL] = false
+          prefs[Keys.MIGRATION_TRIMA_ONLY_V1] = true
+        }
+      }
+    }
+
+    scope.launch {
       context.dataStore.data
         .map { prefs ->
           val closeMode =
@@ -95,7 +106,7 @@ class SettingsRepository private constructor(private val context: Context) {
           val filterMode =
             prefs[Keys.FILTER_MODE]?.let { name ->
               FilterMode.entries.firstOrNull { it.name == name }
-            } ?: FilterMode.ALL_APPS
+            } ?: FilterMode.TRIMA_ONLY
           val profile =
             prefs[Keys.PERFORMANCE_PROFILE]?.let { name ->
               PerformanceProfile.entries.firstOrNull { it.name == name }
@@ -109,7 +120,7 @@ class SettingsRepository private constructor(private val context: Context) {
             prioritizeSkipButtons = prefs[Keys.PRIORITIZE_SKIP] ?: true,
             adaptiveBurstScan = prefs[Keys.ADAPTIVE_BURST_SCAN] ?: true,
             learnTrapCoordinates = prefs[Keys.LEARN_TRAP_COORDINATES] ?: true,
-            autoTouchToRevealClose = prefs[Keys.AUTO_TOUCH_REVEAL] ?: true,
+            autoTouchToRevealClose = prefs[Keys.AUTO_TOUCH_REVEAL] ?: false,
             trimaAutoPlayEnabled = prefs[Keys.TRIMA_AUTO_PLAY] ?: true,
             trimaAutoWatchCapsule = prefs[Keys.TRIMA_AUTO_WATCH_CAPSULE] ?: true,
             trimaAutoRetry = prefs[Keys.TRIMA_AUTO_RETRY] ?: true,
