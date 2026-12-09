@@ -91,6 +91,8 @@ object AdButtonDetector {
       "⏩",
     )
 
+  private val arrowSkipSymbols = setOf("→", "➔", "➜", "➞", "➡", "▸", "▶", ">")
+
   private val skipResourceIdHints =
     listOf(
       "ytp_skip_ad_button",
@@ -109,7 +111,25 @@ object AdButtonDetector {
       "skip_text",
     )
 
-  private val closeSymbols = setOf("×", "✕", "✖", "✗", "✘", "╳")
+  private val closeSymbols =
+    setOf(
+      "×",
+      "✕",
+      "✖",
+      "✗",
+      "✘",
+      "╳",
+      "❌",
+      "❎",
+      "ⓧ",
+      "Ⓧ",
+      "⊗",
+      "⊘",
+      "[×]",
+      "[x]",
+      "(×)",
+      "(x)",
+    )
 
   private val closePhrases =
     setOf(
@@ -120,11 +140,26 @@ object AdButtonDetector {
       "close dialog",
       "close interstitial",
       "close video",
+      "close_ad",
+      "close-ad",
+      "close_icon",
+      "close-icon",
+      "close_btn",
+      "close-btn",
+      "ad close",
+      "close x",
+      "close (x)",
       "閉じる",
       "広告を閉じる",
       "この広告を閉じる",
+      "広告を終了",
+      "動画を終了",
       "閉じるボタン",
       "画面を閉じる",
+      "×閉じる",
+      "× 閉じる",
+      "閉じる×",
+      "閉じる ×",
       "とじる",
       "dismiss",
       "no thanks",
@@ -154,7 +189,68 @@ object AdButtonDetector {
       "vungle_close",
     )
 
-  private val closeResourceIdExcludedWords = listOf("disclose", "enclose", "close_app")
+  private val closeResourceIdExcludedWords =
+    listOf(
+      "disclose",
+      "enclose",
+      "close_app",
+      "closeapp",
+      "close_account",
+      "closeaccount",
+      "closed_caption",
+      "close_captions",
+      "closet",
+    )
+
+  private val unlabeledCornerExcludeKeywords =
+    listOf(
+      "mute",
+      "unmute",
+      "sound",
+      "volume",
+      "audio",
+      "speaker",
+      "voice",
+      "adchoices",
+      "ad_choices",
+      "privacy",
+      "policy",
+      "info",
+      "about",
+      "help",
+      "faq",
+      "setting",
+      "menu",
+      "more",
+      "share",
+      "favorite",
+      "like",
+      "bookmark",
+      "profile",
+      "account",
+      "search",
+      "shop",
+      "store",
+      "cart",
+      "install",
+      "download",
+      "play",
+      "pause",
+      "replay",
+      "refresh",
+      "back",
+      "previous",
+      "広告",
+      "ad_badge",
+      "adbadge",
+      "ad_tag",
+      "adtag",
+      "choice",
+      "sponsor",
+      "label",
+      "badge",
+      "ⓘ",
+    )
 
   private val keyboardPackageHints =
     listOf(
@@ -186,12 +282,12 @@ object AdButtonDetector {
 
   private val countdownPatterns =
     listOf(
-      Regex("""\d+\s*秒後"""),
-      Regex("""あと\s*\d+"""),
-      Regex("""残り\s*\d+"""),
-      Regex("""skip\s+in\s+\d+""", RegexOption.IGNORE_CASE),
-      Regex("""reward\s+in\s+\d+""", RegexOption.IGNORE_CASE),
-      Regex("""^\d+\s*[s秒]?$""", RegexOption.IGNORE_CASE),
+      Regex("""[1-9]\d*\s*秒後"""),
+      Regex("""あと\s*[1-9]\d*"""),
+      Regex("""残り\s*[1-9]\d*"""),
+      Regex("""skip\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
+      Regex("""reward\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
+      Regex("""^[1-9]\d*\s*[s秒]?$""", RegexOption.IGNORE_CASE),
     )
 
   // Unambiguous CTA / store-redirect words (avoid generic layout names like "open", "store", "sponsored")
@@ -426,6 +522,55 @@ object AdButtonDetector {
     return found
   }
 
+  fun isAdLoadingWaitScreen(nodes: Map<Int, UiNodeSnapshot>): Boolean {
+    var hasLoadingText = false
+    var hasErrorOrFinish = false
+    for (node in nodes.values) {
+      if (!node.isVisibleToUser) continue
+      val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+      if (norm.contains("広告を読み込み中") || norm.contains("広告を再生開始中")) {
+        hasLoadingText = true
+      }
+      if (
+        norm.contains("完了しませんでした") ||
+          norm.contains("終了してください") ||
+          norm.contains("再生に失敗") ||
+          norm.contains("エラー")
+      ) {
+        hasErrorOrFinish = true
+      }
+    }
+    return hasLoadingText && !hasErrorOrFinish
+  }
+
+  fun isTrimaPlainCardFallbackEligible(nodes: Map<Int, UiNodeSnapshot>): Boolean {
+    if (nodes.isEmpty()) return false
+    var hasTrimaChrome = false
+    var hasAnyButtonText = false
+    for (node in nodes.values) {
+      if (!node.isVisibleToUser) continue
+      val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+      if (
+        norm.contains("動画を見て") ||
+          norm.contains("マイル") ||
+          norm.contains("マイページ") ||
+          norm.contains("広告を読み込み中") ||
+          norm.contains("獲得！") ||
+          norm.contains("ガチャwチャンス") ||
+          norm.contains("再チャレンジ") ||
+          norm.contains("閉じる") ||
+          norm.contains("友達にシェア") ||
+          norm.contains("広告")
+      ) {
+        hasTrimaChrome = true
+      }
+      if (node.isClickable && norm.length >= 2) {
+        hasAnyButtonText = true
+      }
+    }
+    return !hasTrimaChrome && !hasAnyButtonText
+  }
+
   fun evaluate(
     nodes: Map<Int, UiNodeSnapshot>,
     screenWidth: Int,
@@ -435,6 +580,8 @@ object AdButtonDetector {
     imeVisible: Boolean = false,
     imeTopY: Int? = null,
     activePackage: String = "",
+    inAdContextHint: Boolean = false,
+    recentTrimaRetryHint: Boolean = false,
     isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean = { _, _ -> false },
     randomCardPicker: (count: Int) -> Int = { count -> kotlin.random.Random.nextInt(count) },
   ): DetectionEvaluation {
@@ -442,9 +589,14 @@ object AdButtonDetector {
       return DetectionEvaluation(null, emptyList(), adContextDetected = false, countdownDetected = false)
     }
 
+    // Do not tap × or touch-to-reveal while Trima's ad-loading dialog ("広告を読み込み中です...") is waiting
+    if (isAdLoadingWaitScreen(nodes)) {
+      return DetectionEvaluation(null, emptyList(), adContextDetected = false, countdownDetected = false)
+    }
+
     val candidates = mutableListOf<TapCandidate>()
     val blockedFakes = mutableListOf<BlockedFakeCandidate>()
-    var adContextDetected = false
+    var adContextDetected = inAdContextHint
     var countdownDetected = false
     val screenArea = screenWidth.toLong() * screenHeight.toLong()
     val effectiveImeTopY =
@@ -497,10 +649,15 @@ object AdButtonDetector {
       }
 
       // 1. Check Skip Buttons FIRST (high reliability, high priority)
+      val isArrowSkipInCorner =
+        (arrowSkipSymbols.contains(lowerText) || arrowSkipSymbols.contains(lowerDesc)) &&
+          isInCornerZone(node.bounds, screenWidth, screenHeight) &&
+          node.bounds.centerY <= (screenHeight * 0.25f)
       val isSkipMatch =
         matchesSkipKeyword(lowerText, normalizedCustomSkips) ||
           matchesSkipKeyword(lowerDesc, normalizedCustomSkips) ||
-          skipResourceIdHints.any { lowerResId.contains(it) }
+          skipResourceIdHints.any { lowerResId.contains(it) } ||
+          isArrowSkipInCorner
 
       if (isSkipMatch) {
         if (hasDirectDangerCta(node)) {
@@ -629,11 +786,15 @@ object AdButtonDetector {
           continue
         }
 
+        val effectiveBounds =
+          if (node.bounds.width >= 10 && node.bounds.height >= 10) node.bounds
+          else smallClickable?.bounds ?: node.bounds
+
         // If inside WebView or no small clickable ancestor (e.g., clickable WebView/banner root),
         // tap the verified small corner × coordinate directly via dispatchGesture instead of rejecting!
         val insideWebView = isInsideWebView(node, nodes)
         val useGesture = smallClickable == null || insideWebView
-        val tapBounds = if (useGesture) node.bounds else smallClickable!!.bounds
+        val tapBounds = if (useGesture || effectiveBounds.width >= 10) effectiveBounds else smallClickable!!.bounds
 
         val cornerBonus = computeCornerScore(tapBounds, screenWidth, screenHeight)
         val resIdBonus = if (resIdCloseMatch) 80 else 0
@@ -652,16 +813,53 @@ object AdButtonDetector {
       }
     }
 
-    if (candidates.isEmpty() && settings.trimaAutoPlayEnabled && !imeVisible) {
-      evaluateTrimaActions(
+    val trimaResultModalContext =
+      nodes.values.any { n ->
+        n.isVisibleToUser &&
+          ("${n.text} ${n.contentDescription}".contains("獲得！") ||
+            "${n.text} ${n.contentDescription}".contains("友達にシェア"))
+      }
+
+    // 2.5. Fallback for modern ads whose corner × is a bare ImageView/ImageButton without text/id
+    if (
+      candidates.isEmpty() &&
+        !countdownDetected &&
+        (adContextDetected || trimaResultModalContext) &&
+        !imeVisible &&
+        settings.closeButtonMode == CloseButtonMode.STRICT_VERIFIED_CLOSE
+    ) {
+      findUnlabeledCornerCloseCandidate(
         nodes = nodes,
         screenWidth = screenWidth,
         screenHeight = screenHeight,
+        density = density,
         settings = settings,
-        activePackage = activePackage,
         isCoordinateTrapped = isCoordinateTrapped,
-        randomCardPicker = randomCardPicker,
       )?.let { candidates.add(it) }
+    }
+
+    if (settings.trimaAutoPlayEnabled && !imeVisible) {
+      val trimaCandidate =
+        evaluateTrimaActions(
+          nodes = nodes,
+          screenWidth = screenWidth,
+          screenHeight = screenHeight,
+          settings = settings,
+          activePackage = activePackage,
+          recentTrimaRetryHint = recentTrimaRetryHint,
+          hasSkipOrCloseCandidate = candidates.isNotEmpty(),
+          isCoordinateTrapped = isCoordinateTrapped,
+          randomCardPicker = randomCardPicker,
+        )
+      if (trimaCandidate != null) {
+        if (trimaCandidate.actionTag == "retry") {
+          // On Trima "10獲得! ガチャWチャンスに挑戦 / 閉じる" dialog, NEVER let "閉じる" override W-chance!
+          candidates.removeAll { it.kind == CandidateKind.VERIFIED_CLOSE_BUTTON }
+        }
+        if (candidates.none { it.kind == CandidateKind.SKIP_BUTTON }) {
+          candidates.add(trimaCandidate)
+        }
+      }
     }
 
     val best = candidates.maxByOrNull { it.score }
@@ -679,15 +877,48 @@ object AdButtonDetector {
     screenHeight: Int,
     settings: AppSettings,
     activePackage: String,
+    recentTrimaRetryHint: Boolean,
+    hasSkipOrCloseCandidate: Boolean,
     isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean,
     randomCardPicker: (count: Int) -> Int,
   ): TapCandidate? {
     val screenArea = screenWidth.toLong() * screenHeight.toLong()
     val inTrimaApp = isTrimaPackage(activePackage)
+    val multiplierLabelRegex = Regex("""^[×x]\d+$""", RegexOption.IGNORE_CASE)
 
-    // 1. Check 10x Card Random Game FIRST if card game context is visible
-    if (settings.trimaAutoCardGame) {
-      val cardGameContext =
+    var hasTrimaMainNavOrHome = false
+    var hasCloseButtonText = false
+    var hasMultiplierPreviewText = false
+    var hasRetryButtonText = false
+
+    for (n in nodes.values) {
+      if (!n.isVisibleToUser) continue
+      val norm = "${n.text} ${n.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+      if (
+        norm.contains("動画を見て") ||
+          norm.contains("マイページ") ||
+          norm.contains("歩数") ||
+          norm.contains("あと") && norm.contains("回獲得")
+      ) {
+        hasTrimaMainNavOrHome = true
+      }
+      if (norm == "閉じる" || norm == "とじる") {
+        hasCloseButtonText = true
+      }
+      if (multiplierLabelRegex.matches(norm)) {
+        hasMultiplierPreviewText = true
+      }
+      if (
+        !norm.contains("しない") &&
+          (norm.contains("再チャレンジ") || norm.contains("ガチャwチャンス") || norm.contains("wチャンスに挑戦"))
+      ) {
+        hasRetryButtonText = true
+      }
+    }
+
+    // 1. Check 10x Card Random Game FIRST if card game context or clean 4x3 / card-tile grid is visible
+    if (settings.trimaAutoCardGame && !hasCloseButtonText && !hasRetryButtonText && !hasMultiplierPreviewText) {
+      val cardGameContextText =
         nodes.values.any { node ->
           if (!node.isVisibleToUser) return@any false
           val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
@@ -699,7 +930,10 @@ object AdButtonDetector {
             norm.contains("どれか1枚")
         }
 
-      if (cardGameContext) {
+      val cleanGridContext =
+        (inTrimaApp || recentTrimaRetryHint) && !hasTrimaMainNavOrHome && !hasSkipOrCloseCandidate
+
+      if (cardGameContextText || cleanGridContext) {
         val explicitCardButtons = mutableListOf<TapCandidate>()
         val visualCardTiles = mutableListOf<UiNodeSnapshot>()
 
@@ -724,7 +958,8 @@ object AdButtonDetector {
               norm.contains("！") ||
               norm.contains("。")
           if (
-            norm.isNotEmpty() &&
+            cardGameContextText &&
+              norm.isNotEmpty() &&
               norm.length <= 20 &&
               !isInstructionHeader &&
               (clickable != null || isInsideWebView(node, nodes)) &&
@@ -760,22 +995,24 @@ object AdButtonDetector {
             }
           }
 
-          // Visual unlabeled clickable card tiles in the middle playfield
-          if (node.isClickable && (inTrimaApp || cardGameContext)) {
+          // Visual clickable card tiles in the middle playfield (supports 2..6 or 4x3=12 penguin cards)
+          if (node.isClickable) {
             val wRatio = node.bounds.width.toFloat() / screenWidth
             val hRatio = node.bounds.height.toFloat() / screenHeight
             val cyRatio = node.bounds.centerY.toFloat() / screenHeight
             val isCardSized =
-              wRatio in 0.13f..0.46f &&
-                hRatio in 0.10f..0.42f &&
-                cyRatio in 0.22f..0.84f
+              wRatio in 0.11f..0.46f &&
+                hRatio in 0.065f..0.42f &&
+                cyRatio in 0.18f..0.84f
             val notControlButton =
               !norm.contains("閉じる") &&
                 !norm.contains("スキップ") &&
                 !norm.contains("再チャレンジ") &&
+                !norm.contains("ガチャwチャンス") &&
                 !norm.contains("動画を見て") &&
                 !norm.contains("戻る") &&
                 !norm.contains("設定") &&
+                !multiplierLabelRegex.matches(norm) &&
                 norm.length <= 12
             if (
               isCardSized &&
@@ -802,7 +1039,7 @@ object AdButtonDetector {
                 other.bounds.area >= tile.bounds.area * 0.7f
             }
           }
-        if (distinctTiles.size in 2..6) {
+        if (distinctTiles.size in 2..16) {
           val chosenIndex = randomCardPicker(distinctTiles.size).coerceIn(0, distinctTiles.lastIndex)
           val chosen = distinctTiles[chosenIndex]
           return TapCandidate(
@@ -819,7 +1056,7 @@ object AdButtonDetector {
       }
     }
 
-    // 2. Check "再チャレンジ" and "動画を見て60+カプセル獲得" buttons
+    // 2. Check "ガチャWチャンスに挑戦" / "再チャレンジ" and "動画を見て60+獲得" buttons
     val actionCandidates = mutableListOf<TapCandidate>()
     for (node in nodes.values) {
       if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
@@ -846,6 +1083,7 @@ object AdButtonDetector {
           norm.contains("獲得履歴") ||
           norm.contains("上限") ||
           norm.contains("準備中") ||
+          norm.contains("挑戦できます") ||
           hasDirectDangerCta(node)
       ) {
         continue
@@ -863,7 +1101,12 @@ object AdButtonDetector {
         continue
       }
 
-      if (settings.trimaAutoRetry && norm.contains("再チャレンジ")) {
+      val isRetryOrWChance =
+        norm.contains("再チャレンジ") ||
+          norm.contains("ガチャwチャンス") ||
+          norm.contains("wチャンスに挑戦")
+
+      if (settings.trimaAutoRetry && isRetryOrWChance) {
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
@@ -871,7 +1114,7 @@ object AdButtonDetector {
             kind = CandidateKind.TRIMA_ACTION,
             label = aggregatedText,
             bounds = clickableTarget.bounds,
-            score = 360,
+            score = 480,
             useGestureTap = false,
             actionTag = "retry",
           )
@@ -882,10 +1125,9 @@ object AdButtonDetector {
       val isWatchCapsuleMatch =
         (norm.contains("動画を見て") &&
           (norm.contains("カプセル") || norm.contains("獲得") || norm.contains("マイル") || norm.contains("60+"))) ||
-          norm.contains("60+カプセル獲得") ||
-          (inTrimaApp && norm.contains("カプセル獲得"))
+          norm.contains("60+カプセル獲得")
 
-      if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch) {
+      if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch && !hasSkipOrCloseCandidate) {
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
@@ -939,8 +1181,11 @@ object AdButtonDetector {
     if (lowerResId.isBlank()) return false
     if (closeResourceIdExcludedWords.any { lowerResId.contains(it) }) return false
     if (closeResourceIdHints.any { lowerResId.contains(it) }) return true
-    val localId = lowerResId.substringAfterLast(":id/", "")
-    return localId == "close" || localId == "dismiss"
+    val localId = lowerResId.substringAfterLast(":id/", lowerResId)
+    return localId == "close" ||
+      localId == "dismiss" ||
+      localId.contains("close") ||
+      localId.contains("dismiss")
   }
 
   private fun matchesCloseTextOrDesc(
@@ -951,23 +1196,39 @@ object AdButtonDetector {
   ): Boolean {
     if (value.isBlank()) return false
     val cleaned = value.trim().lowercase()
-    if (cleaned.length > 24) return false
+    if (cleaned.length > 26) return false
+    if (cleaned.contains("閉じずに") || cleaned.contains("閉じない")) return false
 
     if (closeSymbols.contains(cleaned)) return true
     if (closePhrases.contains(cleaned)) return true
-    if (cleaned.startsWith("close ") || cleaned.endsWith("閉じる")) return true
+    if (
+      cleaned.startsWith("close ") ||
+        cleaned.endsWith(" close") ||
+        cleaned.contains("close ad") ||
+        cleaned.contains("close button") ||
+        cleaned.contains("close video")
+    ) {
+      return true
+    }
+    if (cleaned.length <= 18 && (cleaned.contains("閉じる") || cleaned.contains("とじる"))) {
+      return true
+    }
 
-    // Allow uppercase/lowercase "x" ONLY when keyboard is NOT open and strictly in upper screen area
-    if (cleaned == "x" && !imeVisible && screenHeight > 0) {
+    // Allow uppercase/lowercase "x" / "ｘ" ONLY when keyboard is NOT open and strictly in top/corner area
+    if ((cleaned == "x" || cleaned == "ｘ") && !imeVisible && screenHeight > 0) {
       val normY = bounds.centerY.toFloat() / screenHeight
-      return normY <= 0.28f
+      return normY <= 0.36f
     }
     return false
   }
 
   private fun isPhraseCloseButton(value: String): Boolean {
     val cleaned = value.trim().lowercase()
-    return cleaned.length > 1 && (closePhrases.contains(cleaned) || cleaned.contains("閉じる") || cleaned.contains("close"))
+    return cleaned.length > 1 &&
+      (closePhrases.contains(cleaned) ||
+        cleaned.contains("閉じる") ||
+        cleaned.contains("とじる") ||
+        cleaned.contains("close"))
   }
 
   private fun isKeyboardNode(node: UiNodeSnapshot, nodes: Map<Int, UiNodeSnapshot>): Boolean {
@@ -1006,8 +1267,13 @@ object AdButtonDetector {
         val wRatio = current.bounds.width.toFloat() / screenWidth
         val hRatio = current.bounds.height.toFloat() / screenHeight
         val areaRatio = current.bounds.area.toFloat() / screenArea.coerceAtLeast(1L)
-        val isCompactButton = wRatio <= 0.35f && hRatio <= 0.16f && areaRatio <= 0.055f
-        if (isCompactButton) {
+        val isCompactCornerButton = wRatio <= 0.35f && hRatio <= 0.16f && areaRatio <= 0.055f
+        val isWidePillButton =
+          wRatio <= 0.92f &&
+            hRatio <= 0.11f &&
+            areaRatio <= 0.085f &&
+            !current.className.contains("WebView", ignoreCase = true)
+        if (isCompactCornerButton || isWidePillButton) {
           return current
         }
         // Found a huge clickable ancestor (e.g. WebView / full-banner): stop climbing!
@@ -1052,28 +1318,96 @@ object AdButtonDetector {
     }
 
     val safeDensity = density.coerceAtLeast(1f)
-    val widthDp = node.bounds.width / safeDensity
-    val heightDp = node.bounds.height / safeDensity
+    val smallClickable = resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+    val checkBounds =
+      if (node.bounds.width < (8f * safeDensity) && smallClickable != null) smallClickable.bounds
+      else node.bounds
+
+    val widthDp = checkBounds.width / safeDensity
+    val heightDp = checkBounds.height / safeDensity
 
     if (widthDp < 8f || heightDp < 8f) {
       return "偽×警戒: 極小サイズ (${widthDp.toInt()}dp)"
     }
 
-    val maxW = if (isTextCloseButton) 220f else 88f
-    val maxH = if (isTextCloseButton) 76f else 88f
+    val maxW = if (isTextCloseButton) 340f else 112f
+    val maxH = if (isTextCloseButton) 96f else 112f
     if (widthDp > maxW || heightDp > maxH) {
       return "偽×警戒: 過大サイズ (${widthDp.toInt()}x${heightDp.toInt()}dp)"
     }
 
     val inSafeZone =
-      if (isTextCloseButton) isInEdgeOrBottomPillZone(node.bounds, screenWidth, screenHeight)
-      else isInCornerZone(node.bounds, screenWidth, screenHeight)
+      if (isTextCloseButton) isInEdgeOrBottomPillZone(checkBounds, screenWidth, screenHeight)
+      else isInCornerOrModalCloseZone(checkBounds, screenWidth, screenHeight)
 
     if (!inSafeZone) {
-      return "偽×警戒: 画面中央付近の非コーナー位置 (${(node.bounds.centerX * 100 / screenWidth)}%, ${(node.bounds.centerY * 100 / screenHeight)}%)"
+      return "偽×警戒: 画面中央付近の非コーナー位置 (${(checkBounds.centerX * 100 / screenWidth)}%, ${(checkBounds.centerY * 100 / screenHeight)}%)"
     }
 
     return null
+  }
+
+  private fun findUnlabeledCornerCloseCandidate(
+    nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    density: Float,
+    settings: AppSettings,
+    isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean,
+  ): TapCandidate? {
+    val safeDensity = density.coerceAtLeast(1f)
+    var best: TapCandidate? = null
+
+    for (node in nodes.values) {
+      if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
+      if (!node.isClickable) continue
+      if (isKeyboardNode(node, nodes)) continue
+      if (node.bounds.centerX !in 0..screenWidth || node.bounds.centerY !in 0..screenHeight) continue
+
+      val wDp = node.bounds.width / safeDensity
+      val hDp = node.bounds.height / safeDensity
+      if (wDp !in 14f..68f || hDp !in 14f..68f) continue
+      val aspect = wDp / hDp.coerceAtLeast(1f)
+      if (aspect !in 0.55f..1.85f) continue
+
+      val normX = node.bounds.centerX.toFloat() / screenWidth
+      val normY = node.bounds.centerY.toFloat() / screenHeight
+      val inTopCorner = normY in 0.015f..0.20f && (normX <= 0.20f || normX >= 0.80f)
+      if (!inTopCorner) continue
+
+      val subtreeText = collectSubtreeText(node, nodes).trim()
+      val subtreeLower = subtreeText.lowercase()
+      val resId = node.viewIdResourceName.lowercase()
+      val combined = "$subtreeLower $resId ${node.contentDescription.lowercase()}"
+      if (unlabeledCornerExcludeKeywords.any { combined.contains(it) } || hasDirectDangerCta(node)) {
+        continue
+      }
+      // Must be genuinely unlabeled OR a close/arrow symbol — never tap arbitrary text badges like "広告"
+      val isAllowedGlyph =
+        subtreeLower.isEmpty() ||
+          closeSymbols.contains(subtreeLower) ||
+          arrowSkipSymbols.contains(subtreeLower)
+      if (!isAllowedGlyph) continue
+
+      if (settings.learnTrapCoordinates && isCoordinateTrapped(node.bounds.centerX, node.bounds.centerY)) {
+        continue
+      }
+
+      val score = 330 + computeCornerScore(node.bounds, screenWidth, screenHeight)
+      if (best == null || score > best.score) {
+        best =
+          TapCandidate(
+            nodeId = node.id,
+            clickableNodeId = node.id,
+            kind = CandidateKind.VERIFIED_CLOSE_BUTTON,
+            label = "コーナー×アイコン",
+            bounds = node.bounds,
+            score = score,
+            useGestureTap = true,
+          )
+      }
+    }
+    return best
   }
 
   private fun isInsideWebView(node: UiNodeSnapshot, nodes: Map<Int, UiNodeSnapshot>): Boolean {
@@ -1090,14 +1424,21 @@ object AdButtonDetector {
   private fun isInCornerZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normX = bounds.centerX.toFloat() / screenWidth
     val normY = bounds.centerY.toFloat() / screenHeight
-    val horizontalEdge = normX <= 0.28f || normX >= 0.72f
-    val verticalEdge = normY <= 0.28f || normY >= 0.76f
+    val horizontalEdge = normX <= 0.30f || normX >= 0.70f
+    val verticalEdge = normY <= 0.36f || normY >= 0.72f
     return horizontalEdge && verticalEdge
+  }
+
+  private fun isInCornerOrModalCloseZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
+    val normY = bounds.centerY.toFloat() / screenHeight
+    // Allow top/bottom corner buttons (including modal dialog top-right up to 36% Y)
+    // and circular × buttons centered directly above/below a modal card (<=14% or >=74% Y).
+    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.74f || normY <= 0.14f
   }
 
   private fun isInEdgeOrBottomPillZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normY = bounds.centerY.toFloat() / screenHeight
-    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.76f || normY <= 0.16f
+    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.72f || normY <= 0.18f
   }
 
   private fun isNearEdge(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {

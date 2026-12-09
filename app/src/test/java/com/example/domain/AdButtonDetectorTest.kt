@@ -678,6 +678,359 @@ class AdButtonDetectorTest {
     assertEquals(CandidateKind.SKIP_BUTTON, evalSkipPriority.bestCandidate?.kind)
   }
 
+  @Test
+  fun unlabeledCornerCloseImageViewIsDetectedInAdContextWhileMuteIsIgnored() {
+    val nodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageView",
+            viewId = "com.bytedance.sdk:id/mute_btn",
+            bounds = NodeRect(780, 90, 870, 180),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageView",
+            viewId = "com.bytedance.sdk:id/icon_a",
+            bounds = NodeRect(950, 90, 1040, 180),
+            isClickable = true,
+          ),
+      )
+
+    // Without ad context, unlabeled corner icon must NOT be tapped
+    val evalNoAd =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        inAdContextHint = false,
+      )
+    assertNull(evalNoAd.bestCandidate)
+
+    // With active ad context, corner close icon is detected and mute icon is skipped
+    val evalInAd =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNotNull(evalInAd.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalInAd.bestCandidate?.kind)
+    assertEquals(2, evalInAd.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun modalCornerCloseBottomCircularCloseAndZeroSecondTimerAreDetected() {
+    // Modal dialog corner × at 32% Y + "残り0秒"
+    val modalNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "残り0秒",
+            bounds = NodeRect(40, 90, 200, 150),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageView",
+            viewId = "com.sdk:id/tt_video_ad_close",
+            text = "×",
+            bounds = NodeRect(900, 740, 990, 830),
+            isClickable = true,
+          ),
+      )
+    val evalModal =
+      AdButtonDetector.evaluate(
+        nodes = modalNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+    assertFalse(evalModal.countdownDetected)
+    assertNotNull(evalModal.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalModal.bestCandidate?.kind)
+
+    // Bottom-center circular × below a dialog
+    val bottomCircleNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageButton",
+            viewId = "com.app:id/btnClose",
+            desc = "閉じる",
+            bounds = NodeRect(490, 1850, 590, 1950),
+            isClickable = true,
+          )
+      )
+    val evalBottom =
+      AdButtonDetector.evaluate(
+        nodes = bottomCircleNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+    assertNotNull(evalBottom.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalBottom.bestCandidate?.kind)
+  }
+
+  @Test
+  fun visualTemplateMatcherDetectsCircledCloseXIcon() {
+    val gridW = 60
+    val gridH = 60
+    val luma = FloatArray(gridW * gridH) { 0.12f }
+    val tmpl = VisualTemplateMatcher.buildCircledCloseXTemplate()
+    val offsetX = 18
+    val offsetY = 18
+    for (ty in 0 until 20) {
+      for (tx in 0 until 20) {
+        luma[(offsetY + ty) * gridW + (offsetX + tx)] = 0.12f + tmpl[ty * 20 + tx] * 0.82f
+      }
+    }
+
+    val match =
+      VisualTemplateMatcher.scanSyntheticGrayGrid(
+        luma = luma,
+        gridW = gridW,
+        gridH = gridH,
+        allowSkip = false,
+        allowClose = true,
+        minConfidence = 0.72f,
+      )
+
+    assertNotNull(match)
+    assertEquals(VisualIconType.CORNER_CLOSE_X, match?.type)
+  }
+
+  @Test
+  fun adLoadingModalSuppressesCloseWhilePlaybackErrorModalCloses() {
+    val loadingNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "広告を読み込み中です...",
+            bounds = NodeRect(200, 1000, 880, 1080),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageButton",
+            text = "×",
+            bounds = NodeRect(480, 1780, 600, 1900),
+            isClickable = true,
+          ),
+      )
+
+    val evalLoading =
+      AdButtonDetector.evaluate(
+        nodes = loadingNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNull(evalLoading.bestCandidate)
+    assertFalse(evalLoading.adContextDetected)
+
+    val errorNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "広告再生が正常に完了しませんでした。以下ボタンより終了してください。",
+            bounds = NodeRect(150, 1500, 930, 1650),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageButton",
+            text = "×",
+            bounds = NodeRect(480, 1780, 600, 1900),
+            isClickable = true,
+          ),
+      )
+    val evalError =
+      AdButtonDetector.evaluate(
+        nodes = errorNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalError.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalError.bestCandidate?.kind)
+  }
+
+  @Test
+  fun trimaGachaWChanceOverridesCloseButtonAndPlays12CardGrid() {
+    val wChanceDialog =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "10獲得！ 当選マイルが最大10倍！ ガチャWチャンスに挑戦できます",
+            bounds = NodeRect(150, 500, 930, 650),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "ガチャWチャンスに挑戦",
+            bounds = NodeRect(150, 1450, 930, 1580),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.Button",
+            text = "閉じる",
+            bounds = NodeRect(150, 1620, 930, 1740),
+            isClickable = true,
+          ),
+      )
+
+    val evalDialog =
+      AdButtonDetector.evaluate(
+        nodes = wChanceDialog,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalDialog.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalDialog.bestCandidate?.kind)
+    assertEquals("retry", evalDialog.bestCandidate?.actionTag)
+    assertEquals(2, evalDialog.bestCandidate?.clickableNodeId)
+
+    // 12-card (4x3) penguin grid with NO text header (screen 00:52)
+    val twelveCards = mutableMapOf<Int, UiNodeSnapshot>()
+    var id = 10
+    for (row in 0 until 3) {
+      for (col in 0 until 4) {
+        val left = 70 + col * 240
+        val top = 760 + row * 280
+        twelveCards[id] =
+          node(
+            id = id,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(left, top, left + 200, top + 250),
+            isClickable = true,
+          )
+        id++
+      }
+    }
+
+    val evalCards =
+      AdButtonDetector.evaluate(
+        nodes = twelveCards,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+        recentTrimaRetryHint = true,
+        randomCardPicker = { _ -> 5 },
+      )
+    assertNotNull(evalCards.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalCards.bestCandidate?.kind)
+    assertEquals("card_game", evalCards.bestCandidate?.actionTag)
+    assertEquals(15, evalCards.bestCandidate?.clickableNodeId)
+
+    // Once "閉じる" appears after revealing the card (screen 00:54), close button is chosen instead of cards
+    val afterReveal =
+      twelveCards +
+        (99 to
+          node(
+            id = 99,
+            className = "android.widget.Button",
+            text = "閉じる",
+            bounds = NodeRect(150, 1820, 930, 1950),
+            isClickable = true,
+          ))
+    val evalAfter =
+      AdButtonDetector.evaluate(
+        nodes = afterReveal,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalAfter.bestCandidate?.kind)
+    assertEquals(99, evalAfter.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun adBadgeIsNeverTappedAsCornerCloseWhileCornerArrowSkipIsDetected() {
+    val videoWithBadge =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "広告",
+            bounds = NodeRect(910, 320, 1040, 385),
+            isClickable = true,
+          )
+      )
+    val evalBadge =
+      AdButtonDetector.evaluate(
+        nodes = videoWithBadge,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNull(evalBadge.bestCandidate)
+
+    val endcardWithArrow =
+      videoWithBadge +
+        (2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageButton",
+            desc = "➔",
+            bounds = NodeRect(940, 90, 1030, 180),
+            isClickable = true,
+          ))
+    val evalArrow =
+      AdButtonDetector.evaluate(
+        nodes = endcardWithArrow,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNotNull(evalArrow.bestCandidate)
+    assertEquals(CandidateKind.SKIP_BUTTON, evalArrow.bestCandidate?.kind)
+    assertEquals(2, evalArrow.bestCandidate?.clickableNodeId)
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",

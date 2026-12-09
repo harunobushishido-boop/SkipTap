@@ -57,21 +57,45 @@ class AdSkipAccessibilityService : AccessibilityService() {
   @Volatile private var lastBlockedLoggedMs: Long = 0L
   @Volatile private var lastTrimaActionMs: Long = 0L
   @Volatile private var lastTrimaSignature: String = ""
+  @Volatile private var lastTrimaRetryTappedMs: Long = 0L
+  @Volatile private var trimaCardFallbackTappedForRetry: Boolean = false
+  @Volatile private var lastAttemptX: Int = 0
+  @Volatile private var lastAttemptY: Int = 0
+  @Volatile private var lastAttemptTimeMs: Long = 0L
+  @Volatile private var sameCoordAttemptCount: Int = 0
 
   private val adActivityClassHints =
     listOf(
       "adactivity",
       "interstitial",
       "rewarded",
+      "rewardvideo",
+      "fullscreenvideo",
       "applovin",
       "ttreward",
       "ttfullscreen",
+      "ttlanding",
+      "pangle",
+      "bytedance",
       "mbreward",
+      "mbridge",
+      "mintegral",
       "vungle",
       "ironsource",
       "unityads",
       "adview",
       "playable",
+      "five",
+      "maio",
+      "nend",
+      "imobile",
+      "inmobi",
+      "chartboost",
+      "tapjoy",
+      "fyber",
+      "moloco",
+      "adbrowser",
+      "adoverlay",
     )
 
   override fun onServiceConnected() {
@@ -273,27 +297,32 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
     try {
       for (root in candidateRoots) {
-        val activePkg = root.packageName?.toString().orEmpty().ifBlank { primaryPkg }
-        if (!AdButtonDetector.shouldMonitorPackage(activePkg, packageName, settings)) {
+        val rawRootPkg = root.packageName?.toString().orEmpty()
+        val activePkg = rawRootPkg.ifBlank { primaryPkg }.ifBlank { "unknown.window" }
+        val isKnownOrAllowedAll =
+          if (activePkg == "unknown.window") settings.filterMode == com.example.data.FilterMode.ALL_APPS
+          else AdButtonDetector.shouldMonitorPackage(activePkg, packageName, settings)
+        if (!isKnownOrAllowedAll) {
           continue
         }
 
         val snapshot = AdButtonDetector.captureSnapshot(root)
         if (primarySnapshot == null && snapshot.isNotEmpty()) {
           primarySnapshot = snapshot
-          primaryPkg = activePkg
+          if (rawRootPkg.isNotBlank()) primaryPkg = rawRootPkg
         }
 
         val elapsedSinceAdOrTap = now - maxOf(lastTapExecutedMs, lastAdDetectedMs, lastAdActivitySeenMs)
 
         if (
-          AdButtonDetector.isInAppExternalLandingPage(
-            nodes = snapshot,
-            currentPackage = activePkg,
-            screenHeight = metrics.heightPixels,
-            settings = settings,
-            lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
-          )
+          activePkg != "unknown.window" &&
+            AdButtonDetector.isInAppExternalLandingPage(
+              nodes = snapshot,
+              currentPackage = activePkg,
+              screenHeight = metrics.heightPixels,
+              settings = settings,
+              lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
+            )
         ) {
           learnTrapIfTriggeredShortlyAfterTap(settings, now)
           triggerAutoBackWithRecovery(
@@ -313,6 +342,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
             imeVisible = imeVisible,
             imeTopY = imeTopY,
             activePackage = activePkg,
+            inAdContextHint = (now - lastAdActivitySeenMs <= 25_000L),
+            recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 30_000L),
             isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
           )
 
@@ -406,6 +437,40 @@ class AdSkipAccessibilityService : AccessibilityService() {
               bitmap.recycle()
             }
           }
+        }
+      }
+
+      // Trima 10x Penguin Card Game fallback: if cards are rendered without Accessibility nodes
+      // right after tapping "ガチャWチャンスに挑戦", tap a random cell in the 4x3 card grid.
+      if (
+        !matchedSomething &&
+          !anyCountdown &&
+          !imeVisible &&
+          !anyAdContext &&
+          settings.trimaAutoPlayEnabled &&
+          settings.trimaAutoCardGame &&
+          pendingTapJob?.isActive != true &&
+          primarySnapshot != null &&
+          !trimaCardFallbackTappedForRetry &&
+          (now - lastTrimaRetryTappedMs in 3_200L..25_000L) &&
+          AdButtonDetector.isTrimaPlainCardFallbackEligible(primarySnapshot)
+      ) {
+        val cols = listOf(0.16f, 0.39f, 0.61f, 0.84f)
+        val rows = listOf(0.35f, 0.49f, 0.63f)
+        val col = cols[kotlin.random.Random.nextInt(cols.size)]
+        val row = rows[kotlin.random.Random.nextInt(rows.size)]
+        val cardX = metrics.widthPixels * col
+        val cardY = metrics.heightPixels * row
+        if (dispatchGestureTap(cardX, cardY)) {
+          trimaCardFallbackTappedForRetry = true
+          lastTapExecutedMs = now
+          lastTrimaActionMs = now
+          lastTrimaSignature = "card_game"
+          repository.recordEvent(
+            LogEventType.TRIMA_ACTION,
+            primaryPkg,
+            "トリマ自動操作: 「10倍カード (ランダム選択)」",
+          )
         }
       }
 
@@ -525,8 +590,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
         try {
           for (freshRoot in roots) {
-            val freshPkg = freshRoot.packageName?.toString().orEmpty().ifBlank { activePkg }
-            if (freshPkg != activePkg) continue
+            val freshRawPkg = freshRoot.packageName?.toString().orEmpty()
+            val freshPkg = freshRawPkg.ifBlank { activePkg }
+            if (activePkg != "unknown.window" && freshPkg != activePkg) continue
 
             val snapshot = AdButtonDetector.captureSnapshot(freshRoot)
             val freshEval =
@@ -539,30 +605,78 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 imeVisible = imeVisible,
                 imeTopY = imeTopY,
                 activePackage = activePkg,
+                inAdContextHint = (now - lastAdActivitySeenMs <= 25_000L),
+                recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 30_000L),
                 isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
               )
 
             val matched = freshEval.bestCandidate ?: continue
             liveCandidate = matched
 
-            if (!matched.useGestureTap && matched.clickableNodeId != null) {
-              val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
-              if (targetNode != null) {
-                try {
-                  clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                } finally {
-                  @Suppress("DEPRECATION")
-                  targetNode.recycle()
+            val cx = matched.bounds.centerX
+            val cy = matched.bounds.centerY
+            val isSameSpotRepeat =
+              (now - lastAttemptTimeMs <= 6_000L) &&
+                kotlin.math.abs(cx - lastAttemptX) <= 32 &&
+                kotlin.math.abs(cy - lastAttemptY) <= 32
+            if (isSameSpotRepeat) {
+              sameCoordAttemptCount++
+            } else {
+              lastAttemptX = cx
+              lastAttemptY = cy
+              sameCoordAttemptCount = 0
+            }
+            lastAttemptTimeMs = now
+
+            if (matched.kind == CandidateKind.TRIMA_ACTION) {
+              // For Trima UI controls, prefer semantic ACTION_CLICK first, then touch gesture
+              if (matched.clickableNodeId != null) {
+                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+                if (targetNode != null) {
+                  try {
+                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                  } finally {
+                    @Suppress("DEPRECATION")
+                    targetNode.recycle()
+                  }
                 }
               }
-            }
+              if (!clicked) {
+                clicked = dispatchGestureTap(cx.toFloat(), cy.toFloat())
+              }
+            } else {
+              // For ad Skip / × buttons, prefer physical touch gesture first (since WebViews,
+              // Unity/Playable ads, Compose, and OnTouchListener ignore ACTION_CLICK).
+              // If the exact same coordinate did not dismiss on a previous attempt, try ACTION_CLICK first.
+              val tryActionClickFirst =
+                (sameCoordAttemptCount % 2 == 1) && !matched.useGestureTap && matched.clickableNodeId != null
+              if (tryActionClickFirst && matched.clickableNodeId != null) {
+                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+                if (targetNode != null) {
+                  try {
+                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                  } finally {
+                    @Suppress("DEPRECATION")
+                    targetNode.recycle()
+                  }
+                }
+              }
 
-            if (!clicked) {
-              clicked =
-                dispatchGestureTap(
-                  matched.bounds.centerX.toFloat(),
-                  matched.bounds.centerY.toFloat(),
-                )
+              if (!clicked) {
+                clicked = dispatchGestureTap(cx.toFloat(), cy.toFloat())
+              }
+
+              if (!clicked && !tryActionClickFirst && matched.clickableNodeId != null) {
+                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+                if (targetNode != null) {
+                  try {
+                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                  } finally {
+                    @Suppress("DEPRECATION")
+                    targetNode.recycle()
+                  }
+                }
+              }
             }
             if (clicked) break
           }
@@ -573,9 +687,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
           }
         }
 
-        // Fallback if UI re-evaluation missed a transient node that just closed or moved slightly
         val finalCandidate = liveCandidate ?: initialCandidate
-        if (!clicked && finalCandidate.useGestureTap) {
+        if (!clicked && initialCandidate.kind != CandidateKind.TRIMA_ACTION) {
           clicked =
             dispatchGestureTap(
               finalCandidate.bounds.centerX.toFloat(),
@@ -593,6 +706,16 @@ class AdSkipAccessibilityService : AccessibilityService() {
           if (finalCandidate.kind == CandidateKind.TRIMA_ACTION) {
             lastTrimaActionMs = tappedNow
             lastTrimaSignature = finalCandidate.actionTag
+            if (finalCandidate.actionTag == "retry") {
+              lastTrimaRetryTappedMs = tappedNow
+              trimaCardFallbackTappedForRetry = false
+            } else if (finalCandidate.actionTag == "card_game") {
+              trimaCardFallbackTappedForRetry = true
+              lastTrimaRetryTappedMs = 0L
+            } else if (finalCandidate.actionTag == "watch_capsule") {
+              lastTrimaRetryTappedMs = 0L
+              trimaCardFallbackTappedForRetry = false
+            }
           }
 
           val eventType =
@@ -681,7 +804,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
   private fun dispatchGestureTap(x: Float, y: Float): Boolean {
     if (x <= 0f || y <= 0f) return false
     val path = Path().apply { moveTo(x, y) }
-    val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
     return dispatchGesture(gesture, null, null)
   }
