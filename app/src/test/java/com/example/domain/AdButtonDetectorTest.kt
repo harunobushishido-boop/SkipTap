@@ -479,6 +479,9 @@ class AdButtonDetectorTest {
     val settings = AppSettings() // default is FilterMode.TRIMA_ONLY
     val ownPkg = "com.aistudio.skiptap.mrxqkp"
 
+    assertTrue(AdButtonDetector.shouldMonitorPackage("jp.co.incrementp.milemobile", ownPkg, settings))
+    assertTrue(AdButtonDetector.shouldMonitorPackage("com.geo_technologies.walking", ownPkg, settings))
+    assertTrue(AdButtonDetector.shouldMonitorPackage("jp.co.incrementp.walking", ownPkg, settings))
     assertTrue(AdButtonDetector.shouldMonitorPackage("jp.co.incrementp.trima", ownPkg, settings))
     assertFalse(AdButtonDetector.shouldMonitorPackage(ownPkg, ownPkg, settings))
     assertFalse(AdButtonDetector.shouldMonitorPackage("com.example.othergame", ownPkg, settings))
@@ -487,7 +490,7 @@ class AdButtonDetectorTest {
     // Redirect back from Play Store / Chrome to Trima still works
     assertTrue(
       AdButtonDetector.shouldAutoReturnOnPackageChange(
-        previousHostPackage = "jp.co.incrementp.trima",
+        previousHostPackage = "jp.co.incrementp.milemobile",
         newForegroundPackage = "com.android.vending",
         ownPackageName = ownPkg,
         settings = settings,
@@ -825,12 +828,44 @@ class AdButtonDetectorTest {
         screenHeight = screenH,
         density = density,
         settings = AppSettings(),
-        activePackage = "jp.co.incrementp.trima",
+        activePackage = "com.geo_technologies.walking",
       )
     assertNotNull(evalHome.bestCandidate)
     assertEquals(CandidateKind.TRIMA_ACTION, evalHome.bestCandidate?.kind)
     assertEquals("watch_capsule", evalHome.bestCandidate?.actionTag)
     assertEquals(2, evalHome.bestCandidate?.clickableNodeId)
+
+    // Watch button with image contentDescriptions expanding subtree text between 50 and 90 chars
+    val trimaHomeLongDesc =
+      trimaHomeWithBanner +
+        (7 to
+          node(
+            id = 7,
+            className = "android.widget.ImageView",
+            desc = "リワード動画アイコンとカプセルボーナス進捗インジケーター表示",
+            bounds = NodeRect(120, 1170, 220, 1250),
+            parentId = 2,
+          )) +
+        (2 to
+          node(
+            id = 2,
+            className = "android.widget.LinearLayout",
+            bounds = NodeRect(60, 1140, 1020, 1290),
+            isClickable = true,
+            childIds = listOf(3, 4, 5, 7),
+          ))
+    val evalLongDesc =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeLongDesc,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "com.geo_technologies.walking",
+      )
+    assertNotNull(evalLongDesc.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalLongDesc.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalLongDesc.bestCandidate?.actionTag)
 
     // Ensure "詳細 >" CTA at the bottom of an ad is never treated as a close or skip button
     val adDetailButton =
@@ -1106,10 +1141,79 @@ class AdButtonDetectorTest {
         screenHeight = screenH,
         density = density,
         settings = AppSettings(),
-        activePackage = "jp.co.incrementp.trima",
+        activePackage = "jp.co.incrementp.milemobile",
       )
     assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalAfter.bestCandidate?.kind)
     assertEquals(99, evalAfter.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun trimaPlayingCardsTrumpPromptAndNonClickableImageGridWaitForPreviewThenPickCard() {
+    val promptNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "当選マイルが10倍！トランプを1枚引いてね！",
+            bounds = NodeRect(100, 260, 980, 380),
+            isClickable = false,
+          )
+      )
+
+    // Preview phase ("x10", "x4", "x2") must wait before drawing
+    val previewPhase =
+      promptNodes +
+        mapOf(
+          2 to node(id = 2, className = "android.widget.TextView", text = "×10", bounds = NodeRect(120, 820, 280, 920)),
+          3 to node(id = 3, className = "android.widget.TextView", text = "×4", bounds = NodeRect(360, 820, 520, 920)),
+        )
+    val evalPreview =
+      AdButtonDetector.evaluate(
+        nodes = previewPhase,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalPreview.bestCandidate)
+    assertFalse(AdButtonDetector.isTrimaPlainCardFallbackEligible(previewPhase))
+
+    // Non-clickable ImageView playing cards (e.g. WebView/Compose cards) should be detected and tapped via gesture
+    val nonClickableCards = promptNodes.toMutableMap()
+    var cardId = 10
+    for (row in 0 until 3) {
+      for (col in 0 until 4) {
+        val left = 70 + col * 240
+        val top = 760 + row * 280
+        nonClickableCards[cardId] =
+          node(
+            id = cardId,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(left, top, left + 200, top + 250),
+            isClickable = false,
+          )
+        cardId++
+      }
+    }
+    val evalTrumpCards =
+      AdButtonDetector.evaluate(
+        nodes = nonClickableCards,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+        randomCardPicker = { _ -> 3 },
+      )
+    assertNotNull(evalTrumpCards.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalTrumpCards.bestCandidate?.kind)
+    assertEquals("card_game", evalTrumpCards.bestCandidate?.actionTag)
+    assertTrue(evalTrumpCards.bestCandidate?.useGestureTap == true)
+
+    // Plain canvas fallback should remain eligible even when the prompt mentions "マイル"
+    assertTrue(AdButtonDetector.isTrimaPlainCardFallbackEligible(promptNodes))
   }
 
   @Test

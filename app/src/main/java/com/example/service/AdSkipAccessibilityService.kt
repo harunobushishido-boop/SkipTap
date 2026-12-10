@@ -358,7 +358,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             imeTopY = imeTopY,
             activePackage = activePkg,
             inAdContextHint = (now - lastAdActivitySeenMs <= 25_000L),
-            recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 30_000L),
+            recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 90_000L),
             isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
           )
 
@@ -455,20 +455,20 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
       }
 
-      // Trima 10x Penguin Card Game fallback: if cards are rendered without Accessibility nodes
-      // right after tapping "ガチャWチャンスに挑戦", tap a random cell in the 4x3 card grid.
+      // Trima 10x Penguin Card / Playing Card Game fallback: if cards are rendered without Accessibility nodes
+      // after tapping "ガチャWチャンスに挑戦" (even if a video ad ran in between), tap a random cell in the 4x3 grid.
       if (
         !matchedSomething &&
           !anyCountdown &&
           !imeVisible &&
-          !anyAdContext &&
+          (now - lastAdDetectedMs > 5_000L) &&
           AdButtonDetector.isTrimaPackage(primaryPkg) &&
           settings.trimaAutoPlayEnabled &&
           settings.trimaAutoCardGame &&
           pendingTapJob?.isActive != true &&
           primarySnapshot != null &&
           !trimaCardFallbackTappedForRetry &&
-          (now - lastTrimaRetryTappedMs in 3_200L..25_000L) &&
+          (now - lastTrimaRetryTappedMs in 2_200L..90_000L) &&
           AdButtonDetector.isTrimaPlainCardFallbackEligible(primarySnapshot)
       ) {
         val cols = listOf(0.16f, 0.39f, 0.61f, 0.84f)
@@ -485,7 +485,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
           repository.recordEvent(
             LogEventType.TRIMA_ACTION,
             primaryPkg,
-            "トリマ自動操作: 「10倍カード (ランダム選択)」",
+            "トリマ自動操作: 「10倍トランプ (ランダム選択)」",
           )
         }
       }
@@ -606,7 +606,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
         try {
           for (freshRoot in roots) {
-            val freshPkg = freshRoot.packageName?.toString().orEmpty()
+            val rawFreshPkg = freshRoot.packageName?.toString().orEmpty()
+            val freshPkg = rawFreshPkg.ifBlank { activePkg }
             if (freshPkg.isBlank() || freshPkg == packageName || freshPkg != activePkg) continue
             if (!AdButtonDetector.shouldMonitorPackage(freshPkg, packageName, settings)) continue
 
@@ -622,7 +623,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 imeTopY = imeTopY,
                 activePackage = activePkg,
                 inAdContextHint = (now - lastAdActivitySeenMs <= 25_000L),
-                recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 30_000L),
+                recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 90_000L),
                 isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
               )
 
@@ -645,8 +646,11 @@ class AdSkipAccessibilityService : AccessibilityService() {
             lastAttemptTimeMs = now
 
             if (matched.kind == CandidateKind.TRIMA_ACTION) {
-              // For Trima UI controls, prefer semantic ACTION_CLICK first, then touch gesture
-              if (matched.clickableNodeId != null) {
+              // For Trima controls, try ACTION_CLICK first, and alternate to physical dispatchGestureTap
+              // on repeat or when node-based click fails / is flagged useGestureTap (e.g. custom/Flutter/WebView views).
+              val preferGestureForTrima =
+                matched.useGestureTap || (sameCoordAttemptCount % 2 == 1) || matched.clickableNodeId == null
+              if (!preferGestureForTrima && matched.clickableNodeId != null) {
                 val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
                 if (targetNode != null) {
                   try {
@@ -659,6 +663,17 @@ class AdSkipAccessibilityService : AccessibilityService() {
               }
               if (!clicked) {
                 clicked = dispatchGestureTap(cx.toFloat(), cy.toFloat())
+              }
+              if (!clicked && preferGestureForTrima && matched.clickableNodeId != null) {
+                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+                if (targetNode != null) {
+                  try {
+                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                  } finally {
+                    @Suppress("DEPRECATION")
+                    targetNode.recycle()
+                  }
+                }
               }
             } else {
               // For ad Skip / × buttons, prefer physical touch gesture first (since WebViews,
@@ -732,6 +747,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
               lastTrimaRetryTappedMs = 0L
               trimaCardFallbackTappedForRetry = false
             }
+          } else {
+            // Ad skip/close dismissed the ad window; clear stale activity hint so post-ad Trima card screens are not blocked
+            lastAdActivitySeenMs = 0L
           }
 
           val eventType =

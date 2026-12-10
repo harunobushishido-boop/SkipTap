@@ -448,9 +448,9 @@ fun RulesScreen(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Column(modifier = Modifier.weight(1f)) {
-                  Text("10倍ランダムカードゲームを自動選択", style = MaterialTheme.typography.titleMedium)
+                  Text("10倍トランプ / カードを自動引き", style = MaterialTheme.typography.titleMedium)
                   Text(
-                    "カプセル10当選時のカード選択ゲームでカードをランダムに1枚自動タップ",
+                    "ガチャWチャンス後のトランプ・カード選択ゲームで1枚をランダムに自動タップ",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )

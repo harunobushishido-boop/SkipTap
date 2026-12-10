@@ -385,8 +385,24 @@ object AdButtonDetector {
     return keyboardPackageHints.any { packageName.contains(it, ignoreCase = true) }
   }
 
+  private val knownTrimaPackages =
+    setOf(
+      "jp.co.incrementp.milemobile",
+      "com.geo_technologies.walking",
+      "jp.co.incrementp.walking",
+      "com.geotechnologies.walking",
+      "jp.co.incrementp.trima",
+    )
+
   fun isTrimaPackage(packageName: String): Boolean {
-    return packageName.contains("trima", ignoreCase = true)
+    if (packageName.isBlank()) return false
+    val lower = packageName.lowercase()
+    if (knownTrimaPackages.contains(lower)) return true
+    if (lower.contains("trima") || lower.contains("milemobile")) return true
+    return lower.contains("walking") &&
+      (lower.contains("geo_technologies") ||
+        lower.contains("geotechnologies") ||
+        lower.contains("incrementp"))
   }
 
   fun shouldMonitorPackage(packageName: String, ownPackageName: String, settings: AppSettings): Boolean {
@@ -549,30 +565,36 @@ object AdButtonDetector {
 
   fun isTrimaPlainCardFallbackEligible(nodes: Map<Int, UiNodeSnapshot>): Boolean {
     if (nodes.isEmpty()) return false
-    var hasTrimaChrome = false
+    val multiplierLabelRegex = Regex("""^[×x]\d+$""", RegexOption.IGNORE_CASE)
+    var hasNonCardScreenChrome = false
     var hasAnyButtonText = false
+    var hasMultiplierPreview = false
     for (node in nodes.values) {
       if (!node.isVisibleToUser) continue
       val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+      if (multiplierLabelRegex.matches(norm)) {
+        hasMultiplierPreview = true
+      }
       if (
         norm.contains("動画を見て") ||
-          norm.contains("マイル") ||
           norm.contains("マイページ") ||
+          norm.contains("歩数") ||
           norm.contains("広告を読み込み中") ||
           norm.contains("獲得！") ||
           norm.contains("ガチャwチャンス") ||
           norm.contains("再チャレンジ") ||
           norm.contains("閉じる") ||
+          norm.contains("とじる") ||
           norm.contains("友達にシェア") ||
           norm.contains("広告")
       ) {
-        hasTrimaChrome = true
+        hasNonCardScreenChrome = true
       }
       if (node.isClickable && norm.length >= 2) {
         hasAnyButtonText = true
       }
     }
-    return !hasTrimaChrome && !hasAnyButtonText
+    return !hasNonCardScreenChrome && !hasAnyButtonText && !hasMultiplierPreview
   }
 
   fun evaluate(
@@ -928,8 +950,9 @@ object AdButtonDetector {
         nodes.values.any { node ->
           if (!node.isVisibleToUser) return@any false
           val norm = "${node.text} ${node.contentDescription}".replace(Regex("\\s+"), "").lowercase()
-          (norm.contains("10倍") &&
-            (norm.contains("カード") || norm.contains("選") || norm.contains("どれか") || norm.contains("チャンス") || norm.contains("チャレンジ"))) ||
+          norm.contains("トランプ") ||
+            (norm.contains("10倍") &&
+              (norm.contains("カード") || norm.contains("選") || norm.contains("どれか") || norm.contains("チャンス") || norm.contains("チャレンジ"))) ||
             norm.contains("カードを選") ||
             norm.contains("カードを1枚") ||
             norm.contains("好きなカード") ||
@@ -961,6 +984,7 @@ object AdButtonDetector {
               norm.contains("選んで") ||
               norm.contains("してください") ||
               norm.contains("タップして") ||
+              norm.contains("引いて") ||
               norm.contains("！") ||
               norm.contains("。")
           if (
@@ -976,11 +1000,14 @@ object AdButtonDetector {
               !norm.contains("ルール") &&
               !norm.contains("詳細") &&
               (norm == "カード" ||
+                norm == "トランプ" ||
                 norm == "?" ||
                 norm == "？" ||
                 norm.contains("カードを引") ||
+                norm.contains("トランプを引") ||
                 norm.contains("カードを選") ||
-                (norm.contains("10倍") && (norm.contains("カード") || norm.contains("選") || norm.contains("引"))))
+                norm.contains("トランプを選") ||
+                (norm.contains("10倍") && (norm.contains("カード") || norm.contains("トランプ") || norm.contains("選") || norm.contains("引"))))
           ) {
             val bounds = clickable?.bounds ?: node.bounds
             if (bounds.area <= (screenArea * 0.40f).toLong() &&
@@ -991,7 +1018,7 @@ object AdButtonDetector {
                   nodeId = node.id,
                   clickableNodeId = clickable?.id,
                   kind = CandidateKind.TRIMA_ACTION,
-                  label = combinedText.ifEmpty { "10倍カード" },
+                  label = combinedText.ifEmpty { "10倍トランプ" },
                   bounds = bounds,
                   score = 385,
                   useGestureTap = clickable == null,
@@ -1001,8 +1028,11 @@ object AdButtonDetector {
             }
           }
 
-          // Visual clickable card tiles in the middle playfield (supports 2..6 or 4x3=12 penguin cards)
-          if (node.isClickable) {
+          // Visual card tiles in the middle playfield (supports clickable or WebView/ImageView 4x3 cards)
+          val allowNonClickableImageTile =
+            (cardGameContextText || recentTrimaRetryHint) &&
+              (node.className.contains("Image", ignoreCase = true) || isInsideWebView(node, nodes))
+          if (node.isClickable || allowNonClickableImageTile) {
             val wRatio = node.bounds.width.toFloat() / screenWidth
             val hRatio = node.bounds.height.toFloat() / screenHeight
             val cyRatio = node.bounds.centerY.toFloat() / screenHeight
@@ -1036,26 +1066,28 @@ object AdButtonDetector {
           return distinct[chosenIndex]
         }
 
-        // Deduplicate nested clickable wrappers inside the same card bounds
+        // Deduplicate nested wrappers inside the same card bounds and filter out outliers
         val distinctTiles =
-          visualCardTiles.filter { tile ->
-            visualCardTiles.none { other ->
-              other.id != tile.id &&
-                other.parentId == tile.id &&
-                other.bounds.area >= tile.bounds.area * 0.7f
+          visualCardTiles
+            .filter { tile ->
+              visualCardTiles.none { other ->
+                other.id != tile.id &&
+                  other.parentId == tile.id &&
+                  other.bounds.area >= tile.bounds.area * 0.7f
+              }
             }
-          }
+            .distinctBy { "${it.bounds.centerX / 20},${it.bounds.centerY / 20}" }
         if (distinctTiles.size in 2..16) {
           val chosenIndex = randomCardPicker(distinctTiles.size).coerceIn(0, distinctTiles.lastIndex)
           val chosen = distinctTiles[chosenIndex]
           return TapCandidate(
             nodeId = chosen.id,
-            clickableNodeId = chosen.id,
+            clickableNodeId = if (chosen.isClickable) chosen.id else null,
             kind = CandidateKind.TRIMA_ACTION,
-            label = "10倍カード #${chosenIndex + 1}",
+            label = "10倍トランプ #${chosenIndex + 1}",
             bounds = chosen.bounds,
             score = 380,
-            useGestureTap = false,
+            useGestureTap = !chosen.isClickable,
             actionTag = "card_game",
           )
         }
@@ -1077,7 +1109,7 @@ object AdButtonDetector {
         } else {
           "${node.text} ${node.contentDescription}".trim()
         }
-      if (aggregatedText.isBlank() || aggregatedText.length > 48) continue
+      if (aggregatedText.isBlank() || aggregatedText.length > 100) continue
 
       val norm = aggregatedText.replace(Regex("\\s+"), "").lowercase()
       if (
@@ -1138,6 +1170,8 @@ object AdButtonDetector {
           norm.contains("60+カプセル獲得")
 
       if (settings.trimaAutoWatchCapsule && isWatchCapsuleMatch) {
+        val baseScore = if (hasTrimaMainNavOrHome) 460 else 340
+        val capsuleBonus = if (norm.contains("60+") || norm.contains("カプセル")) 20 else 0
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
@@ -1145,7 +1179,7 @@ object AdButtonDetector {
             kind = CandidateKind.TRIMA_ACTION,
             label = aggregatedText,
             bounds = clickableTarget.bounds,
-            score = if (hasTrimaMainNavOrHome) 460 else 340,
+            score = baseScore + capsuleBonus,
             useGestureTap = false,
             actionTag = "watch_capsule",
           )
