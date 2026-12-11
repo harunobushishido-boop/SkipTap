@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActivityLogEntry
 import com.example.data.AppSettings
+import com.example.data.BlockMatchField
+import com.example.data.BlockPatternCategory
 import com.example.data.CloseButtonMode
 import com.example.data.DetectionStats
 import com.example.data.FilterMode
@@ -42,6 +45,7 @@ data class MainUiState(
   val permissions: PermissionStatus = PermissionStatus(),
   val installedApps: List<InstalledAppInfo> = emptyList(),
   val appsLoading: Boolean = false,
+  val backupStatusMessage: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _permissions = MutableStateFlow(PermissionStatus())
   private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
   private val _appsLoading = MutableStateFlow(false)
+  private val _backupStatusMessage = MutableStateFlow<String?>(null)
 
   val uiState: StateFlow<MainUiState> =
     combine(
@@ -60,6 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       _permissions,
       _installedApps,
       _appsLoading,
+      _backupStatusMessage,
     ) { values ->
       @Suppress("UNCHECKED_CAST")
       MainUiState(
@@ -70,6 +76,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         permissions = values[4] as PermissionStatus,
         installedApps = values[5] as List<InstalledAppInfo>,
         appsLoading = values[6] as Boolean,
+        backupStatusMessage = values[7] as String?,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -155,6 +162,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAutoTouchToRevealClose(enabled: Boolean) = repository.setAutoTouchToRevealClose(enabled)
 
+  fun setAutoMuteDuringAds(enabled: Boolean) = repository.setAutoMuteDuringAds(enabled)
+
+  fun setAutoFreezeRecovery(enabled: Boolean) = repository.setAutoFreezeRecovery(enabled)
+
+  fun setFreezeTimeoutSec(seconds: Int) = repository.setFreezeTimeoutSec(seconds)
+
+  fun setMaxSessionMinutes(minutes: Int) = repository.setMaxSessionMinutes(minutes)
+
+  fun setMaxConsecutiveActions(actions: Int) = repository.setMaxConsecutiveActions(actions)
+
+  fun setStopBelowBatteryPercent(percent: Int) = repository.setStopBelowBatteryPercent(percent)
+
   fun setTrimaAutoPlayEnabled(enabled: Boolean) = repository.setTrimaAutoPlayEnabled(enabled)
 
   fun setTrimaAutoWatchCapsule(enabled: Boolean) = repository.setTrimaAutoWatchCapsule(enabled)
@@ -162,6 +181,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun setTrimaAutoRetry(enabled: Boolean) = repository.setTrimaAutoRetry(enabled)
 
   fun setTrimaAutoCardGame(enabled: Boolean) = repository.setTrimaAutoCardGame(enabled)
+
+  fun setTrimaAutoCollectMileage(enabled: Boolean) = repository.setTrimaAutoCollectMileage(enabled)
+
+  fun clearBackupStatusMessage() {
+    _backupStatusMessage.value = null
+  }
+
+  fun exportBackupToUri(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val json = repository.exportSettingsJson()
+      val result =
+        runCatching {
+          val ctx = getApplication<Application>()
+          val stream =
+            ctx.contentResolver.openOutputStream(uri)
+              ?: error("保存先ファイルを開けませんでした")
+          stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+            writer.write(json)
+          }
+        }
+      _backupStatusMessage.value =
+        result.fold(
+          onSuccess = {
+            val s = uiState.value.settings
+            "バックアップを保存しました（ルール${s.customBlockRules.size}件・座標${s.learnedTrapZones.size}件）"
+          },
+          onFailure = { err ->
+            "バックアップ保存に失敗しました: ${err.message ?: "不明なエラー"}"
+          },
+        )
+    }
+  }
+
+  fun importBackupFromUri(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val rawResult =
+        runCatching {
+          val ctx = getApplication<Application>()
+          val stream =
+            ctx.contentResolver.openInputStream(uri)
+              ?: error("バックアップファイルを開けませんでした")
+          stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+      val rawJson =
+        rawResult.getOrElse { err ->
+          _backupStatusMessage.value = "読み込み失敗: ${err.message ?: "ファイルを開けません"}"
+          return@launch
+        }
+      val importResult = repository.importSettingsJson(rawJson)
+      _backupStatusMessage.value =
+        importResult.fold(
+          onSuccess = { summary ->
+            "復元完了: ルール${summary.rulesCount}件 / 座標${summary.trapZonesCount}件を読み込みました"
+          },
+          onFailure = { err ->
+            "復元失敗: ${err.message ?: "JSON形式が正しくありません"}"
+          },
+        )
+    }
+  }
 
   fun applyPerformanceProfile(profile: com.example.data.PerformanceProfile) =
     repository.applyPerformanceProfile(profile)
@@ -191,6 +270,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun addCustomBlockedKeyword(keyword: String) = repository.addCustomBlockedKeyword(keyword)
 
   fun removeCustomBlockedKeyword(keyword: String) = repository.removeCustomBlockedKeyword(keyword)
+
+  fun addCustomBlockRule(
+    pattern: String,
+    category: BlockPatternCategory,
+    matchField: BlockMatchField,
+    isLearnedFromTrap: Boolean = false,
+  ) = repository.addCustomBlockRule(pattern, category, matchField, isLearnedFromTrap)
+
+  fun toggleCustomBlockRule(ruleId: String) = repository.toggleCustomBlockRule(ruleId)
+
+  fun removeCustomBlockRule(ruleId: String) = repository.removeCustomBlockRule(ruleId)
+
+  fun recordLearnedTrapZone(
+    packageName: String,
+    normX: Float,
+    normY: Float,
+    label: String,
+  ) = repository.recordLearnedTrapZone(packageName, normX, normY, label)
+
+  fun toggleLearnedTrapZone(zoneId: String) = repository.toggleLearnedTrapZone(zoneId)
+
+  fun removeLearnedTrapZone(zoneId: String) = repository.removeLearnedTrapZone(zoneId)
+
+  fun clearLearnedTrapZones() = repository.clearLearnedTrapZones()
 
   fun clearLogs() = repository.clearLogs()
 

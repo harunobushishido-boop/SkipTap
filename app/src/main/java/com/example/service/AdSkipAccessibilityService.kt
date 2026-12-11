@@ -2,8 +2,13 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -12,6 +17,9 @@ import com.example.data.LogEventType
 import com.example.data.SettingsRepository
 import com.example.domain.AdButtonDetector
 import com.example.domain.CandidateKind
+import com.example.domain.FreezeRecoveryTracker
+import com.example.domain.HumanTapPlanner
+import com.example.domain.SessionSafetyEvaluator
 import com.example.domain.TapCandidate
 import com.example.domain.TrapMemory
 import com.example.domain.UiNodeSnapshot
@@ -32,10 +40,17 @@ class AdSkipAccessibilityService : AccessibilityService() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private lateinit var repository: SettingsRepository
   private val trapMemory = TrapMemory(defaultTtlMs = 120_000L)
+  private val freezeRecoveryTracker = FreezeRecoveryTracker()
 
   private var scanLoopJob: Job? = null
   private var pendingTapJob: Job? = null
   private var manualBackJob: Job? = null
+  private var settingsWatchJob: Job? = null
+
+  @Volatile private var mutedByService: Boolean = false
+  @Volatile private var sessionStartedAtMs: Long = 0L
+  @Volatile private var sessionActionCount: Int = 0
+  @Volatile private var lastObservedDetectionEnabled: Boolean = false
 
   @Volatile private var lastScanTimeMs: Long = 0L
   @Volatile private var lastTapExecutedMs: Long = 0L
@@ -43,6 +58,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
   @Volatile private var lastTapX: Int = 0
   @Volatile private var lastTapY: Int = 0
   @Volatile private var lastTapLabel: String = ""
+  @Volatile private var lastTapKind: CandidateKind? = null
+  @Volatile private var lastHumanTapX: Int = -1
+  @Volatile private var lastHumanTapY: Int = -1
 
   @Volatile private var lastAdDetectedMs: Long = 0L
   @Volatile private var lastAdActivitySeenMs: Long = 0L
@@ -101,6 +119,12 @@ class AdSkipAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     repository = SettingsRepository.getInstance(applicationContext)
+    val initialEnabled = repository.settings.value.isDetectionEnabled
+    lastObservedDetectionEnabled = initialEnabled
+    if (initialEnabled) {
+      sessionStartedAtMs = System.currentTimeMillis()
+      sessionActionCount = 0
+    }
     repository.updateRuntimeState {
       it.copy(
         isAccessibilityConnected = true,
@@ -108,8 +132,37 @@ class AdSkipAccessibilityService : AccessibilityService() {
       )
     }
     repository.recordEvent(LogEventType.INFO, packageName, "SkipTap サービスが有効になりました")
+    observeSettingsChanges()
     startPeriodicScanner()
     observeManualBackRequests()
+  }
+
+  private fun observeSettingsChanges() {
+    settingsWatchJob?.cancel()
+    settingsWatchJob =
+      serviceScope.launch {
+        repository.settings.collectLatest { settings ->
+          if (settings.isDetectionEnabled && !lastObservedDetectionEnabled) {
+            sessionStartedAtMs = System.currentTimeMillis()
+            sessionActionCount = 0
+            freezeRecoveryTracker.reset()
+            repository.updateRuntimeState {
+              it.copy(
+                autoPauseReason = "",
+                sessionElapsedMinutes = 0,
+                sessionActionCount = 0,
+              )
+            }
+          } else if (!settings.isDetectionEnabled && lastObservedDetectionEnabled) {
+            updateAdAudioMute(false)
+            freezeRecoveryTracker.reset()
+          }
+          if (!settings.autoMuteDuringAds) {
+            updateAdAudioMute(false)
+          }
+          lastObservedDetectionEnabled = settings.isDetectionEnabled
+        }
+      }
   }
 
   private fun observeManualBackRequests() {
@@ -146,7 +199,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
           revealTouchCountInSession = 0
         }
       }
-      if (eventPkg.isNotBlank()) {
+      if (eventPkg.isNotBlank() && eventPkg != packageName) {
         handleForegroundPackageChange(eventPkg, settings)
       }
     }
@@ -163,6 +216,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
   override fun onInterrupt() {
     pendingTapJob?.cancel()
+    updateAdAudioMute(false)
     if (::repository.isInitialized) {
       repository.updateRuntimeState {
         it.copy(lastStatusMessage = "ユーザー補助サービスが一時中断されました")
@@ -174,12 +228,15 @@ class AdSkipAccessibilityService : AccessibilityService() {
     scanLoopJob?.cancel()
     pendingTapJob?.cancel()
     manualBackJob?.cancel()
+    settingsWatchJob?.cancel()
+    updateAdAudioMute(false)
     serviceScope.cancel()
     if (::repository.isInitialized) {
       repository.updateRuntimeState {
         it.copy(
           isAccessibilityConnected = false,
           isCountdownBurstActive = false,
+          isAdMutedByService = false,
           lastStatusMessage = "ユーザー補助サービス切断",
         )
       }
@@ -196,11 +253,50 @@ class AdSkipAccessibilityService : AccessibilityService() {
           val now = System.currentTimeMillis()
           val inBurst = settings.adaptiveBurstScan && (now - lastCountdownDetectedMs < 8_000L)
           if (settings.isDetectionEnabled) {
-            evaluateCurrentScreen(settings)
+            if (sessionStartedAtMs == 0L) {
+              sessionStartedAtMs = now
+            }
+            val (batteryPct, isCharging) = readBatteryState()
+            val elapsedMin = ((now - sessionStartedAtMs).coerceAtLeast(0L) / 60_000L).toInt()
+            repository.updateRuntimeState {
+              it.copy(
+                sessionElapsedMinutes = elapsedMin,
+                sessionActionCount = sessionActionCount,
+                batteryPercent = batteryPct,
+                isCharging = isCharging,
+              )
+            }
+            val safety =
+              SessionSafetyEvaluator.evaluate(
+                settings = settings,
+                sessionStartedAtMs = sessionStartedAtMs,
+                nowMs = now,
+                sessionActionCount = sessionActionCount,
+                batteryPercent = batteryPct,
+                isCharging = isCharging,
+              )
+            if (safety.shouldPause) {
+              pendingTapJob?.cancel()
+              updateAdAudioMute(false)
+              freezeRecoveryTracker.reset()
+              repository.setDetectionEnabled(false)
+              repository.recordEvent(
+                LogEventType.INFO,
+                currentForegroundPackage.ifBlank { packageName },
+                safety.reason,
+              )
+              repository.updateRuntimeState {
+                it.copy(
+                  autoPauseReason = safety.reason,
+                  lastStatusMessage = safety.reason,
+                  isCountdownBurstActive = false,
+                )
+              }
+            } else {
+              evaluateCurrentScreen(settings)
+            }
           }
-          val nextDelay =
-            if (inBurst) 320L.coerceAtMost(settings.scanIntervalMs)
-            else settings.scanIntervalMs.coerceIn(250L, 3000L)
+          val nextDelay = HumanTapPlanner.computeScanIntervalMs(settings.scanIntervalMs, inBurst)
           delay(nextDelay)
         }
       }
@@ -219,6 +315,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
     if (AdButtonDetector.isLauncherPackage(newPkg)) {
       lastHostPackage = ""
+      updateAdAudioMute(false)
+      freezeRecoveryTracker.reset()
       repository.updateRuntimeState {
         it.copy(currentForegroundPackage = newPkg, lastHostPackage = "")
       }
@@ -259,6 +357,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
   private fun learnTrapIfTriggeredShortlyAfterTap(settings: AppSettings, nowMs: Long) {
     if (!settings.learnTrapCoordinates) return
+    if (lastTapKind == CandidateKind.TRIMA_ACTION) return
     if (nowMs - lastTapExecutedMs <= 7_000L && lastTapPackage.isNotBlank() && lastTapX > 0 && lastTapY > 0) {
       trapMemory.recordTrap(
         packageName = lastTapPackage,
@@ -267,6 +366,15 @@ class AdSkipAccessibilityService : AccessibilityService() {
         label = lastTapLabel,
         nowMs = nowMs,
       )
+      val metrics = resources.displayMetrics
+      if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+        repository.recordLearnedTrapZone(
+          packageName = lastTapPackage,
+          normX = lastTapX.toFloat() / metrics.widthPixels,
+          normY = lastTapY.toFloat() / metrics.heightPixels,
+          label = lastTapLabel,
+        )
+      }
       repository.recordEvent(
         LogEventType.TRAP_LEARNED,
         lastTapPackage,
@@ -283,7 +391,6 @@ class AdSkipAccessibilityService : AccessibilityService() {
     lastScanTimeMs = now
 
     if (now - lastTapExecutedMs < 900L || now - lastAutoBackMs < 1100L) return
-    if (currentForegroundPackage == packageName) return
 
     val activeWinPkg =
       try {
@@ -298,11 +405,33 @@ class AdSkipAccessibilityService : AccessibilityService() {
       } catch (_: Exception) {
         ""
       }
-    if (activeWinPkg == packageName) return
 
     val (imeVisible, imeTopY) = inspectImeWindowState()
     val candidateRoots = collectCandidateWindowRoots()
     if (candidateRoots.isEmpty()) return
+
+    val topAppWindowPkg =
+      try {
+        candidateRoots.firstOrNull()?.packageName?.toString().orEmpty()
+      } catch (_: Exception) {
+        ""
+      }
+    // Never scan when SkipTap's own UI is the active foreground application window
+    if (topAppWindowPkg == packageName || (topAppWindowPkg.isBlank() && activeWinPkg == packageName)) {
+      currentForegroundPackage = packageName
+      updateAdAudioMute(false)
+      freezeRecoveryTracker.reset()
+      return
+    }
+    val observedForeground = topAppWindowPkg.ifBlank { activeWinPkg }
+    if (
+      observedForeground.isNotBlank() &&
+        observedForeground != currentForegroundPackage &&
+        !AdButtonDetector.isKeyboardPackage(observedForeground) &&
+        observedForeground != "com.android.systemui"
+    ) {
+      handleForegroundPackageChange(observedForeground, settings)
+    }
 
     val metrics = resources.displayMetrics
     var matchedSomething = false
@@ -359,7 +488,17 @@ class AdSkipAccessibilityService : AccessibilityService() {
             activePackage = activePkg,
             inAdContextHint = (now - lastAdActivitySeenMs <= 25_000L),
             recentTrimaRetryHint = (now - lastTrimaRetryTappedMs <= 90_000L),
-            isCoordinateTrapped = { x, y -> trapMemory.isTrapped(activePkg, x, y, nowMs = now) },
+            isCoordinateTrapped = { x, y ->
+              trapMemory.isTrapped(activePkg, x, y, nowMs = now) ||
+                AdButtonDetector.isPersistentTrapMatch(
+                  packageName = activePkg,
+                  centerX = x,
+                  centerY = y,
+                  screenWidth = metrics.widthPixels,
+                  screenHeight = metrics.heightPixels,
+                  zones = settings.learnedTrapZones,
+                )
+            },
           )
 
         if (evaluation.adContextDetected) {
@@ -375,17 +514,22 @@ class AdSkipAccessibilityService : AccessibilityService() {
           lastCountdownDetectedMs = now
         }
 
+        var loggedNewBlock = false
         for (blocked in evaluation.blockedFakeCloses) {
           val signature = "${blocked.label}@${blocked.bounds.left},${blocked.bounds.top}"
           if (signature != lastBlockedSignature || now - lastBlockedLoggedMs > 4000L) {
             lastBlockedSignature = signature
             lastBlockedLoggedMs = now
+            loggedNewBlock = true
             repository.recordEvent(
               LogEventType.BLOCKED_FAKE_CLOSE,
               activePkg,
               "「${blocked.label}」をブロック (${blocked.reason})",
             )
           }
+        }
+        if (loggedNewBlock && evaluation.matchedBlockRuleIds.isNotEmpty()) {
+          repository.incrementBlockRuleHits(evaluation.matchedBlockRuleIds)
         }
 
         val candidate = evaluation.bestCandidate
@@ -412,6 +556,10 @@ class AdSkipAccessibilityService : AccessibilityService() {
         revealTouchCountInSession = 0
       }
 
+      val shouldMuteNow =
+        settings.isDetectionEnabled && settings.autoMuteDuringAds && (anyAdContext || anyCountdown)
+      updateAdAudioMute(shouldMuteNow)
+
       val burstActive = anyCountdown && settings.adaptiveBurstScan
       repository.updateRuntimeState {
         it.copy(
@@ -424,7 +572,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
       }
 
       // Visual template matching fallback
-      if (!matchedSomething && settings.visualFallbackEnabled && ScreenCaptureService.isCapturing()) {
+      if (!matchedSomething && !anyCountdown && settings.visualFallbackEnabled && ScreenCaptureService.isCapturing()) {
         if (AdButtonDetector.shouldMonitorPackage(primaryPkg, packageName, settings)) {
           val bitmap = ScreenCaptureService.captureLatestBitmap()
           if (bitmap != null) {
@@ -435,7 +583,17 @@ class AdSkipAccessibilityService : AccessibilityService() {
                   closeButtonMode = settings.closeButtonMode,
                   minConfidence = settings.visualMatchThreshold,
                   imeVisible = imeVisible,
-                  isCoordinateTrapped = { x, y -> trapMemory.isTrapped(primaryPkg, x, y, nowMs = now) },
+                  isCoordinateTrapped = { x, y ->
+                    trapMemory.isTrapped(primaryPkg, x, y, nowMs = now) ||
+                      AdButtonDetector.isPersistentTrapMatch(
+                        packageName = primaryPkg,
+                        centerX = x,
+                        centerY = y,
+                        screenWidth = metrics.widthPixels,
+                        screenHeight = metrics.heightPixels,
+                        zones = settings.learnedTrapZones,
+                      )
+                  },
                 )
               if (match != null) {
                 matchedSomething = true
@@ -468,20 +626,26 @@ class AdSkipAccessibilityService : AccessibilityService() {
           pendingTapJob?.isActive != true &&
           primarySnapshot != null &&
           !trimaCardFallbackTappedForRetry &&
-          (now - lastTrimaRetryTappedMs in 2_200L..90_000L) &&
+          (now - lastTrimaRetryTappedMs in 2_200L..12_000L) &&
           AdButtonDetector.isTrimaPlainCardFallbackEligible(primarySnapshot)
       ) {
         val cols = listOf(0.16f, 0.39f, 0.61f, 0.84f)
         val rows = listOf(0.35f, 0.49f, 0.63f)
-        val col = cols[kotlin.random.Random.nextInt(cols.size)]
-        val row = rows[kotlin.random.Random.nextInt(rows.size)]
+        val jitterX = (kotlin.random.Random.nextFloat() * 2f - 1f) * 0.035f
+        val jitterY = (kotlin.random.Random.nextFloat() * 2f - 1f) * 0.035f
+        val col = (cols[kotlin.random.Random.nextInt(cols.size)] + jitterX).coerceIn(0.08f, 0.92f)
+        val row = (rows[kotlin.random.Random.nextInt(rows.size)] + jitterY).coerceIn(0.25f, 0.72f)
         val cardX = metrics.widthPixels * col
         val cardY = metrics.heightPixels * row
         if (dispatchGestureTap(cardX, cardY)) {
           trimaCardFallbackTappedForRetry = true
           lastTapExecutedMs = now
+          lastTapKind = CandidateKind.TRIMA_ACTION
+          lastHumanTapX = cardX.toInt()
+          lastHumanTapY = cardY.toInt()
           lastTrimaActionMs = now
           lastTrimaSignature = "card_game"
+          sessionActionCount++
           repository.recordEvent(
             LogEventType.TRIMA_ACTION,
             primaryPkg,
@@ -527,6 +691,49 @@ class AdSkipAccessibilityService : AccessibilityService() {
             primaryPkg,
             "隠れた×/スキップ表示のため画面をタッチしました (${revealTouchCountInSession}回目)",
           )
+        }
+      }
+
+      // Freeze / loading-stuck auto recovery
+      val snapshotForFreeze = primarySnapshot
+      if (
+        snapshotForFreeze != null &&
+          primaryPkg.isNotBlank() &&
+          AdButtonDetector.shouldMonitorPackage(primaryPkg, packageName, settings)
+      ) {
+        val isLoadingWait = AdButtonDetector.isAdLoadingWaitScreen(snapshotForFreeze)
+        val screenSig =
+          freezeRecoveryTracker.buildScreenSignature(
+            packageName = primaryPkg,
+            nodes = snapshotForFreeze,
+            isLoadingScreen = isLoadingWait,
+          )
+        val recoveryDecision =
+          freezeRecoveryTracker.evaluate(
+            nowMs = now,
+            settings = settings,
+            packageName = primaryPkg,
+            screenSignature = screenSig,
+            isLoadingWaitScreen = isLoadingWait,
+            inAdContext = anyAdContext || adSessionStartMs > 0L,
+            anyCountdown = anyCountdown,
+            matchedSomething = matchedSomething,
+            lastTapOrActionMs = maxOf(lastTapExecutedMs, lastTrimaActionMs, lastRevealTouchMs),
+          )
+        if (recoveryDecision.shouldRecover) {
+          val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+          if (backed) {
+            lastAutoBackMs = now
+            pendingTapJob?.cancel()
+            lastAdDetectedMs = 0L
+            lastAdActivitySeenMs = 0L
+            adSessionStartMs = 0L
+            updateAdAudioMute(false)
+            repository.recordEvent(LogEventType.INFO, primaryPkg, recoveryDecision.reason)
+            repository.updateRuntimeState {
+              it.copy(lastStatusMessage = "読み込み停止を検知し前の画面へ戻りました")
+            }
+          }
         }
       }
     } finally {
@@ -592,7 +799,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
     if (pendingTapJob?.isActive == true) return
     pendingTapJob =
       serviceScope.launch {
-        if (delayMs > 0) delay(delayMs)
+        val effectiveDelayMs = HumanTapPlanner.computeTapDelayMs(delayMs, initialCandidate.kind)
+        if (effectiveDelayMs > 0) delay(effectiveDelayMs)
         val settings = repository.settings.value
         if (!settings.isDetectionEnabled) return@launch
 
@@ -602,6 +810,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
         val roots = collectCandidateWindowRoots()
 
         var liveCandidate: TapCandidate? = null
+        var tappedPointX = initialCandidate.bounds.centerX.toFloat()
+        var tappedPointY = initialCandidate.bounds.centerY.toFloat()
         var clicked = false
 
         try {
@@ -645,67 +855,49 @@ class AdSkipAccessibilityService : AccessibilityService() {
             }
             lastAttemptTimeMs = now
 
-            if (matched.kind == CandidateKind.TRIMA_ACTION) {
-              // For Trima controls, try ACTION_CLICK first, and alternate to physical dispatchGestureTap
-              // on repeat or when node-based click fails / is flagged useGestureTap (e.g. custom/Flutter/WebView views).
-              val preferGestureForTrima =
-                matched.useGestureTap || (sameCoordAttemptCount % 2 == 1) || matched.clickableNodeId == null
-              if (!preferGestureForTrima && matched.clickableNodeId != null) {
-                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
-                if (targetNode != null) {
-                  try {
-                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                  } finally {
-                    @Suppress("DEPRECATION")
-                    targetNode.recycle()
-                  }
-                }
-              }
-              if (!clicked) {
-                clicked = dispatchGestureTap(cx.toFloat(), cy.toFloat())
-              }
-              if (!clicked && preferGestureForTrima && matched.clickableNodeId != null) {
-                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
-                if (targetNode != null) {
-                  try {
-                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                  } finally {
-                    @Suppress("DEPRECATION")
-                    targetNode.recycle()
-                  }
-                }
-              }
-            } else {
-              // For ad Skip / × buttons, prefer physical touch gesture first (since WebViews,
-              // Unity/Playable ads, Compose, and OnTouchListener ignore ACTION_CLICK).
-              // If the exact same coordinate did not dismiss on a previous attempt, try ACTION_CLICK first.
-              val tryActionClickFirst =
-                (sameCoordAttemptCount % 2 == 1) && !matched.useGestureTap && matched.clickableNodeId != null
-              if (tryActionClickFirst && matched.clickableNodeId != null) {
-                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
-                if (targetNode != null) {
-                  try {
-                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                  } finally {
-                    @Suppress("DEPRECATION")
-                    targetNode.recycle()
-                  }
-                }
-              }
+            val humanPoint =
+              HumanTapPlanner.computeTapPoint(
+                bounds = matched.bounds,
+                screenWidth = metrics.widthPixels,
+                screenHeight = metrics.heightPixels,
+                kind = matched.kind,
+                lastTapX = lastHumanTapX,
+                lastTapY = lastHumanTapY,
+              )
+            tappedPointX = humanPoint.x
+            tappedPointY = humanPoint.y
 
-              if (!clicked) {
-                clicked = dispatchGestureTap(cx.toFloat(), cy.toFloat())
+            // Prefer humanized physical touch gesture first for both Trima actions and ad buttons
+            // (so Flutter/Compose/WebView/anti-bot listeners receive real MotionEvents with natural jitter).
+            // Alternate to ACTION_CLICK first on odd same-spot repeats when a clickable node exists.
+            val tryActionClickFirst =
+              (sameCoordAttemptCount % 2 == 1) &&
+                (!matched.useGestureTap || matched.kind == CandidateKind.TRIMA_ACTION) &&
+                matched.clickableNodeId != null
+            if (tryActionClickFirst && matched.clickableNodeId != null) {
+              val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+              if (targetNode != null) {
+                try {
+                  clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } finally {
+                  @Suppress("DEPRECATION")
+                  targetNode.recycle()
+                }
               }
+            }
 
-              if (!clicked && !tryActionClickFirst && matched.clickableNodeId != null) {
-                val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
-                if (targetNode != null) {
-                  try {
-                    clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                  } finally {
-                    @Suppress("DEPRECATION")
-                    targetNode.recycle()
-                  }
+            if (!clicked) {
+              clicked = dispatchGestureTap(tappedPointX, tappedPointY)
+            }
+
+            if (!clicked && !tryActionClickFirst && matched.clickableNodeId != null) {
+              val targetNode = AdButtonDetector.findClickableNode(freshRoot, matched.clickableNodeId)
+              if (targetNode != null) {
+                try {
+                  clicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } finally {
+                  @Suppress("DEPRECATION")
+                  targetNode.recycle()
                 }
               }
             }
@@ -719,21 +911,21 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
 
         val finalCandidate = liveCandidate ?: initialCandidate
-        if (!clicked && liveCandidate != null && initialCandidate.kind != CandidateKind.TRIMA_ACTION) {
-          clicked =
-            dispatchGestureTap(
-              finalCandidate.bounds.centerX.toFloat(),
-              finalCandidate.bounds.centerY.toFloat(),
-            )
+        if (!clicked && liveCandidate != null) {
+          clicked = dispatchGestureTap(tappedPointX, tappedPointY)
         }
 
         if (clicked) {
           val tappedNow = System.currentTimeMillis()
+          sessionActionCount++
           lastTapExecutedMs = tappedNow
           lastTapPackage = activePkg
           lastTapX = finalCandidate.bounds.centerX
           lastTapY = finalCandidate.bounds.centerY
           lastTapLabel = finalCandidate.label
+          lastTapKind = finalCandidate.kind
+          lastHumanTapX = tappedPointX.toInt()
+          lastHumanTapY = tappedPointY.toInt()
           if (finalCandidate.kind == CandidateKind.TRIMA_ACTION) {
             lastTrimaActionMs = tappedNow
             lastTrimaSignature = finalCandidate.actionTag
@@ -769,6 +961,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             it.copy(
               lastStatusMessage = "$prefix: 「${finalCandidate.label}」",
               isCountdownBurstActive = false,
+              sessionActionCount = sessionActionCount,
             )
           }
         }
@@ -790,6 +983,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
         if (!repository.settings.value.isDetectionEnabled) return@launch
         val dispatched = dispatchGestureTap(x, y)
         if (dispatched) {
+          sessionActionCount++
           lastTapExecutedMs = System.currentTimeMillis()
           lastTapPackage = activePkg
           lastTapX = x.toInt()
@@ -837,8 +1031,13 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
   private fun dispatchGestureTap(x: Float, y: Float): Boolean {
     if (x <= 0f || y <= 0f) return false
-    val path = Path().apply { moveTo(x, y) }
-    val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
+    val strokeSpec = HumanTapPlanner.computeStroke(x, y)
+    val path =
+      Path().apply {
+        moveTo(strokeSpec.startX, strokeSpec.startY)
+        lineTo(strokeSpec.endX, strokeSpec.endY)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, strokeSpec.durationMs)
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
     return dispatchGesture(gesture, null, null)
   }
@@ -853,5 +1052,64 @@ class AdSkipAccessibilityService : AccessibilityService() {
     val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
     return dispatchGesture(gesture, null, null)
+  }
+
+  private fun updateAdAudioMute(shouldMute: Boolean) {
+    val audioManager =
+      try {
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      } catch (_: Exception) {
+        null
+      } ?: return
+
+    if (shouldMute) {
+      if (!mutedByService) {
+        try {
+          if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            mutedByService = true
+            if (::repository.isInitialized) {
+              repository.updateRuntimeState { it.copy(isAdMutedByService = true) }
+            }
+          }
+        } catch (_: Exception) {
+        }
+      }
+    } else if (mutedByService) {
+      try {
+        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+      } catch (_: Exception) {
+      } finally {
+        mutedByService = false
+        if (::repository.isInitialized) {
+          repository.updateRuntimeState { it.copy(isAdMutedByService = false) }
+        }
+      }
+    }
+  }
+
+  private fun readBatteryState(): Pair<Int, Boolean> {
+    return try {
+      val batteryIntent =
+        applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+      if (batteryIntent != null) {
+        val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val pct =
+          if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100)
+          else 100
+        val plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = plugged || status == BatteryManager.BATTERY_STATUS_CHARGING
+        pct to charging
+      } else {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
+        val charging = bm?.isCharging ?: false
+        pct to charging
+      }
+    } catch (_: Exception) {
+      100 to false
+    }
   }
 }

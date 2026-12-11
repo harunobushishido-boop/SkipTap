@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.GppBad
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,20 +36,25 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -56,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.service.PermissionHelper
 import com.example.ui.AppsAndGuideScreen
+import com.example.ui.CustomBlockRulesScreen
 import com.example.ui.DashboardScreen
 import com.example.ui.MainViewModel
 import com.example.ui.RulesScreen
@@ -66,8 +74,9 @@ private enum class MainTab(
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
 ) {
-  DASHBOARD("ダッシュボード", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
+  DASHBOARD("ホーム", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
   RULES("検知・保護", Icons.Rounded.Tune, Icons.Outlined.Tune),
+  BLOCK_RULES("学習ルール", Icons.Rounded.GppBad, Icons.Outlined.GppBad),
   APPS("対象・ガイド", Icons.Rounded.Apps, Icons.Outlined.Apps),
 }
 
@@ -108,6 +117,30 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
   BackHandler(enabled = currentTab != MainTab.DASHBOARD) {
     currentTab = MainTab.DASHBOARD
   }
+
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  LaunchedEffect(uiState.backupStatusMessage) {
+    val msg = uiState.backupStatusMessage
+    if (!msg.isNullOrBlank()) {
+      snackbarHostState.showSnackbar(msg)
+      viewModel.clearBackupStatusMessage()
+    }
+  }
+
+  val exportBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+      if (uri != null) {
+        viewModel.exportBackupToUri(uri)
+      }
+    }
+
+  val importBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        viewModel.importBackupFromUri(uri)
+      }
+    }
 
   val notificationLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -160,6 +193,7 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
     Scaffold(
       contentWindowInsets = WindowInsets.safeDrawing,
       containerColor = MaterialTheme.colorScheme.background,
+      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       topBar = {
         TopAppBar(
           title = {
@@ -189,7 +223,14 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
                     contentDescription = tab.label,
                   )
                 },
-                label = { Text(tab.label) },
+                label = {
+                  Text(
+                    text = tab.label,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
                 modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
               )
             }
@@ -211,7 +252,14 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
                     contentDescription = tab.label,
                   )
                 },
-                label = { Text(tab.label) },
+                label = {
+                  Text(
+                    text = tab.label,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
                 modifier = Modifier.testTag("rail_${tab.name.lowercase()}"),
               )
             }
@@ -261,10 +309,17 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
               onAdaptiveBurstChange = viewModel::setAdaptiveBurstScan,
               onLearnTrapChange = viewModel::setLearnTrapCoordinates,
               onAutoTouchRevealChange = viewModel::setAutoTouchToRevealClose,
+              onAutoMuteDuringAdsChange = viewModel::setAutoMuteDuringAds,
+              onAutoFreezeRecoveryChange = viewModel::setAutoFreezeRecovery,
+              onFreezeTimeoutSecChange = viewModel::setFreezeTimeoutSec,
+              onMaxSessionMinutesChange = viewModel::setMaxSessionMinutes,
+              onMaxConsecutiveActionsChange = viewModel::setMaxConsecutiveActions,
+              onStopBelowBatteryPercentChange = viewModel::setStopBelowBatteryPercent,
               onTrimaAutoPlayChange = viewModel::setTrimaAutoPlayEnabled,
               onTrimaWatchCapsuleChange = viewModel::setTrimaAutoWatchCapsule,
               onTrimaRetryChange = viewModel::setTrimaAutoRetry,
               onTrimaCardGameChange = viewModel::setTrimaAutoCardGame,
+              onTrimaCollectMileageChange = viewModel::setTrimaAutoCollectMileage,
               onCloseButtonModeChange = viewModel::setCloseButtonMode,
               onRedirectGuardModeChange = viewModel::setRedirectGuardMode,
               onVisualFallbackChange = { enabled ->
@@ -279,6 +334,30 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
               onRemoveSkipKeyword = viewModel::removeCustomSkipKeyword,
               onAddBlockedKeyword = viewModel::addCustomBlockedKeyword,
               onRemoveBlockedKeyword = viewModel::removeCustomBlockedKeyword,
+              onOpenCustomBlockRules = { currentTab = MainTab.BLOCK_RULES },
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          MainTab.BLOCK_RULES -> {
+            CustomBlockRulesScreen(
+              uiState = uiState,
+              onAddRule = viewModel::addCustomBlockRule,
+              onToggleRule = viewModel::toggleCustomBlockRule,
+              onRemoveRule = viewModel::removeCustomBlockRule,
+              onAddTrapZone = viewModel::recordLearnedTrapZone,
+              onToggleTrapZone = viewModel::toggleLearnedTrapZone,
+              onRemoveTrapZone = viewModel::removeLearnedTrapZone,
+              onClearTrapZones = viewModel::clearLearnedTrapZones,
+              onExportBackup = {
+                val stamp =
+                  java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.getDefault())
+                    .format(java.util.Date())
+                exportBackupLauncher.launch("skiptap_backup_$stamp.json")
+              },
+              onImportBackup = {
+                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+              },
               modifier = Modifier.weight(1f),
             )
           }

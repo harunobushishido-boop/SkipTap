@@ -1,8 +1,13 @@
 package com.example.domain
 
 import com.example.data.AppSettings
+import com.example.data.BlockMatchField
+import com.example.data.BlockPatternCategory
 import com.example.data.CloseButtonMode
+import com.example.data.CustomBlockRule
+import com.example.data.CustomBlockRuleCodec
 import com.example.data.FilterMode
+import com.example.data.LearnedTrapZone
 import com.example.data.RedirectGuardMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1217,6 +1222,146 @@ class AdButtonDetectorTest {
   }
 
   @Test
+  fun trimaGachaStartAndNonClickableWatchVideoButtonsAreDetectedWhileBottomTabIsIgnored() {
+    // Non-clickable TextView "動画を見て" (e.g. Compose / Flutter / OnTouchListener) uses gesture tap
+    val nonClickableWatch =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "動画を見て 60+ 獲得",
+            bounds = NodeRect(120, 1280, 960, 1410),
+            isClickable = false,
+          )
+      )
+    val evalWatch =
+      AdButtonDetector.evaluate(
+        nodes = nonClickableWatch,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalWatch.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalWatch.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalWatch.bestCandidate?.actionTag)
+    assertTrue(evalWatch.bestCandidate?.useGestureTap == true)
+
+    // Bottom navigation tab "ガチャ" must NOT be tapped; center "ガチャを引く" button IS tapped
+    val gachaScreen =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "ガチャ",
+            bounds = NodeRect(430, 2220, 650, 2340), // bottom nav bar (>86% Y)
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "ガチャを引く",
+            bounds = NodeRect(160, 1520, 920, 1660),
+            isClickable = true,
+          ),
+      )
+    val evalGacha =
+      AdButtonDetector.evaluate(
+        nodes = gachaScreen,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalGacha.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalGacha.bestCandidate?.kind)
+    assertEquals(2, evalGacha.bestCandidate?.clickableNodeId)
+
+    // Bottom nav tab alone must never trigger a tap
+    val bottomTabOnly = mapOf(1 to gachaScreen[1]!!)
+    val evalTabOnly =
+      AdButtonDetector.evaluate(
+        nodes = bottomTabOnly,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalTabOnly.bestCandidate)
+  }
+
+  @Test
+  fun trimaWatch60PlusBeatsHomeBannerSkipAndHumanTapPlannerJittersInsideBounds() {
+    val homeWithBannerSkip =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "マイページ",
+            bounds = NodeRect(860, 2220, 1050, 2320),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "60+ 獲得",
+            bounds = NodeRect(120, 1280, 960, 1410),
+            isClickable = false,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.Button",
+            text = ">>",
+            bounds = NodeRect(900, 1860, 1040, 1940),
+            isClickable = true,
+          ),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = homeWithBannerSkip,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
+    assertEquals("watch_capsule", eval.bestCandidate?.actionTag)
+    assertTrue(eval.bestCandidate?.useGestureTap == true)
+
+    val buttonBounds = NodeRect(120, 1280, 960, 1410)
+    val pt1 =
+      HumanTapPlanner.computeTapPoint(
+        bounds = buttonBounds,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        kind = CandidateKind.TRIMA_ACTION,
+        lastTapX = buttonBounds.centerX,
+        lastTapY = buttonBounds.centerY,
+      )
+    assertTrue(pt1.x.toInt() in (buttonBounds.left + 4)..(buttonBounds.right - 4))
+    assertTrue(pt1.y.toInt() in (buttonBounds.top + 4)..(buttonBounds.bottom - 4))
+    assertTrue(
+      kotlin.math.abs(pt1.x - buttonBounds.centerX) >= 7f ||
+        kotlin.math.abs(pt1.y - buttonBounds.centerY) >= 7f
+    )
+
+    val stroke = HumanTapPlanner.computeStroke(pt1.x, pt1.y)
+    assertTrue(stroke.durationMs in 52L..145L)
+  }
+
+  @Test
   fun adBadgeIsNeverTappedAsCornerCloseWhileCornerArrowSkipIsDetected() {
     val videoWithBadge =
       mapOf(
@@ -1262,6 +1407,551 @@ class AdButtonDetectorTest {
     assertNotNull(evalArrow.bestCandidate)
     assertEquals(CandidateKind.SKIP_BUTTON, evalArrow.bestCandidate?.kind)
     assertEquals(2, evalArrow.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun interactiveAdEndcardsAndFakeSkipControlsAreNeverTappedToDownload() {
+    // 1. Video/playable ad inside Trima with app screenshots, ▶, 次へ, いいえ, Skippy, 詳細 >>, active countdown + corner ×
+    val adDuringPlayback =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.VideoView",
+            bounds = NodeRect(0, 0, 1080, 2400),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "5秒後にスキップ",
+            bounds = NodeRect(720, 90, 1030, 170),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.ImageButton",
+            text = "×",
+            bounds = NodeRect(40, 90, 120, 170),
+            isClickable = true,
+          ),
+        4 to
+          node(
+            id = 4,
+            className = "android.widget.Button",
+            text = "▶",
+            bounds = NodeRect(480, 1100, 600, 1220),
+            isClickable = true,
+          ),
+        5 to
+          node(
+            id = 5,
+            className = "android.widget.Button",
+            text = "次へ",
+            bounds = NodeRect(780, 1950, 1020, 2070),
+            isClickable = true,
+          ),
+        6 to
+          node(
+            id = 6,
+            className = "android.widget.Button",
+            text = "詳細 >>",
+            bounds = NodeRect(760, 2120, 1030, 2240),
+            isClickable = true,
+          ),
+        7 to
+          node(
+            id = 7,
+            className = "android.widget.Button",
+            text = "Skippy Game",
+            bounds = NodeRect(100, 1600, 500, 1720),
+            isClickable = true,
+          ),
+        8 to
+          node(
+            id = 8,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(80, 800, 360, 1180),
+            isClickable = true,
+          ),
+        9 to
+          node(
+            id = 9,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(400, 800, 680, 1180),
+            isClickable = true,
+          ),
+        10 to
+          node(
+            id = 10,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(720, 800, 1000, 1180),
+            isClickable = true,
+          ),
+      )
+
+    val evalPlayback =
+      AdButtonDetector.evaluate(
+        nodes = adDuringPlayback,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+        recentTrimaRetryHint = true,
+      )
+    assertNull(evalPlayback.bestCandidate)
+    assertTrue(evalPlayback.countdownDetected)
+    assertFalse(AdButtonDetector.isTrimaPlainCardFallbackEligible(adDuringPlayback))
+
+    // 2. Interactive/WebView ad endcard with carousel tiles and Download button (no countdown, retry hint active)
+    val webViewEndcard =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.webkit.WebView",
+            bounds = NodeRect(0, 0, 1080, 2400),
+            isClickable = false,
+            childIds = listOf(2, 3, 4, 5),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(80, 760, 380, 1120),
+            isClickable = true,
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(400, 760, 700, 1120),
+            isClickable = true,
+            parentId = 1,
+          ),
+        4 to
+          node(
+            id = 4,
+            className = "android.widget.ImageView",
+            bounds = NodeRect(720, 760, 1020, 1120),
+            isClickable = true,
+            parentId = 1,
+          ),
+        5 to
+          node(
+            id = 5,
+            className = "android.widget.Button",
+            text = "Download",
+            bounds = NodeRect(140, 1860, 940, 2020),
+            isClickable = true,
+            parentId = 1,
+          ),
+      )
+
+    val evalEndcard =
+      AdButtonDetector.evaluate(
+        nodes = webViewEndcard,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+        recentTrimaRetryHint = true,
+      )
+    assertNull(evalEndcard.bestCandidate)
+    assertFalse(AdButtonDetector.isTrimaPlainCardFallbackEligible(webViewEndcard))
+  }
+
+  @Test
+  fun arrowSkipVariantsAndVisualTemplatesAreDetectedSafely() {
+    // Top-right ">" and "▶" and unlabeled "next" arrow ImageButton during an ad are detected as SKIP_BUTTON
+    val symbols = listOf(">", "›", "»", "▶", "→")
+    for (sym in symbols) {
+      val nodes =
+        mapOf(
+          1 to
+            node(
+              id = 1,
+              className = "android.webkit.WebView",
+              bounds = NodeRect(0, 0, 1080, 2400),
+              isClickable = false,
+              childIds = listOf(2),
+            ),
+          2 to
+            node(
+              id = 2,
+              className = "android.widget.TextView",
+              text = sym,
+              bounds = NodeRect(950, 95, 1035, 175),
+              isClickable = true,
+              parentId = 1,
+            ),
+        )
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          density = density,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNotNull("Expected skip for corner arrow '$sym'", eval.bestCandidate)
+      assertEquals(CandidateKind.SKIP_BUTTON, eval.bestCandidate?.kind)
+    }
+
+    // ImageButton with desc = "Next" in top-right corner of ad
+    val iconArrowNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageButton",
+            desc = "Next",
+            bounds = NodeRect(940, 110, 1035, 195),
+            isClickable = true,
+          )
+      )
+    val evalIcon =
+      AdButtonDetector.evaluate(
+        nodes = iconArrowNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNotNull(evalIcon.bestCandidate)
+    assertEquals(CandidateKind.SKIP_BUTTON, evalIcon.bestCandidate?.kind)
+
+    // "Skip →" text button
+    val skipWithArrow =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "Skip →",
+            bounds = NodeRect(820, 110, 1040, 190),
+            isClickable = true,
+          )
+      )
+    val evalSkipArrow =
+      AdButtonDetector.evaluate(
+        nodes = skipWithArrow,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+      )
+    assertEquals(CandidateKind.SKIP_BUTTON, evalSkipArrow.bestCandidate?.kind)
+
+    // Top-right ">" on Trima home screen (not an ad) must NOT be tapped as skip
+    val trimaHomeWithRightArrow =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "マイページ",
+            bounds = NodeRect(860, 2220, 1050, 2320),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = ">",
+            bounds = NodeRect(960, 100, 1040, 180),
+            isClickable = true,
+          ),
+      )
+    val evalHome =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeWithRightArrow,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalHome.bestCandidate)
+
+    // Visual template matcher detects single '>' and circled '→'
+    val gridW = 60
+    val gridH = 60
+    for (tmpl in listOf(
+      VisualTemplateMatcher.buildSingleChevronTemplate(),
+      VisualTemplateMatcher.buildCircledRightArrowTemplate(),
+    )) {
+      val luma = FloatArray(gridW * gridH) { 0.1f }
+      for (ty in 0 until 20) {
+        for (tx in 0 until 20) {
+          luma[(18 + ty) * gridW + (18 + tx)] = 0.1f + tmpl[ty * 20 + tx] * 0.85f
+        }
+      }
+      val match =
+        VisualTemplateMatcher.scanSyntheticGrayGrid(
+          luma = luma,
+          gridW = gridW,
+          gridH = gridH,
+          allowSkip = true,
+          allowClose = false,
+          minConfidence = 0.72f,
+        )
+      assertNotNull(match)
+      assertEquals(VisualIconType.SKIP_CHEVRON, match?.type)
+    }
+  }
+
+  @Test
+  fun customBlockRulesAndLearnedTrapZonesBlockDisguisedButtons() {
+    val rules =
+      listOf(
+        CustomBlockRule(
+          id = "r_fake_id",
+          pattern = "cta_close_fake",
+          category = BlockPatternCategory.FAKE_CLOSE,
+          matchField = BlockMatchField.RESOURCE_ID,
+          enabled = true,
+          hitCount = 2,
+          isLearnedFromTrap = true,
+        ),
+        CustomBlockRule(
+          id = "r_dl_regex",
+          pattern = "無料.*GET|今すぐプレイ",
+          category = BlockPatternCategory.DOWNLOAD_REDIRECT,
+          matchField = BlockMatchField.REGEX_PATTERN,
+          enabled = true,
+        ),
+        CustomBlockRule(
+          id = "r_disabled",
+          pattern = "スキップ",
+          category = BlockPatternCategory.AD_ELEMENT,
+          matchField = BlockMatchField.BUTTON_TEXT,
+          enabled = false,
+        ),
+      )
+
+    // Codec round-trip preserves pipes, percentages, regexes, and trap flags
+    val encodedRules = CustomBlockRuleCodec.encodeRules(rules)
+    val decodedRules = CustomBlockRuleCodec.decodeRules(encodedRules)
+    assertEquals(rules.size, decodedRules.size)
+    assertEquals("無料.*GET|今すぐプレイ", decodedRules[1].pattern)
+    assertEquals(BlockMatchField.REGEX_PATTERN, decodedRules[1].matchField)
+    assertTrue(decodedRules[0].isLearnedFromTrap)
+    assertFalse(decodedRules[2].enabled)
+
+    val zones =
+      listOf(
+        LearnedTrapZone(
+          id = "t1",
+          packageName = "jp.co.incrementp.milemobile",
+          label = "偽×オーバーレイ",
+          normX = 0.91f,
+          normY = 0.06f,
+          enabled = true,
+          hitCount = 3,
+        )
+      )
+    val decodedZones = CustomBlockRuleCodec.decodeTrapZones(CustomBlockRuleCodec.encodeTrapZones(zones))
+    assertEquals(1, decodedZones.size)
+    assertEquals(0.91f, decodedZones[0].normX, 0.001f)
+
+    assertTrue(
+      AdButtonDetector.isPersistentTrapMatch(
+        packageName = "jp.co.incrementp.milemobile",
+        centerX = 980,
+        centerY = 140,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        zones = decodedZones,
+      )
+    )
+
+    val settings = AppSettings(customBlockRules = rules, learnedTrapZones = zones)
+
+    // 1. Disguised corner close with learned fake View ID is blocked and records matchedBlockRuleIds
+    val fakeCloseByResId =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageButton",
+            viewId = "com.ad.net:id/cta_close_fake",
+            text = "×",
+            bounds = NodeRect(950, 90, 1035, 175),
+            isClickable = true,
+          )
+      )
+    val evalFakeClose =
+      AdButtonDetector.evaluate(
+        nodes = fakeCloseByResId,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = settings,
+      )
+    assertNull(evalFakeClose.bestCandidate)
+    assertTrue(evalFakeClose.matchedBlockRuleIds.contains("r_fake_id"))
+    assertEquals(1, evalFakeClose.blockedFakeCloses.size)
+
+    // 2. Skip-like button matching regex download-redirect rule is blocked
+    val fakeSkipRegex =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "スキップして今すぐプレイ",
+            bounds = NodeRect(720, 90, 1040, 175),
+            isClickable = true,
+          )
+      )
+    val evalRegex =
+      AdButtonDetector.evaluate(
+        nodes = fakeSkipRegex,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = settings,
+      )
+    assertNull(evalRegex.bestCandidate)
+    assertTrue(evalRegex.matchedBlockRuleIds.contains("r_dl_regex"))
+
+    // 3. Disabled rule does NOT block legitimate "広告をスキップ"
+    val realSkip =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.Button",
+            text = "広告をスキップ",
+            bounds = NodeRect(760, 1950, 1040, 2060),
+            isClickable = true,
+          )
+      )
+    val evalRealSkip =
+      AdButtonDetector.evaluate(
+        nodes = realSkip,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = settings,
+      )
+    assertNotNull(evalRealSkip.bestCandidate)
+    assertEquals(CandidateKind.SKIP_BUTTON, evalRealSkip.bestCandidate?.kind)
+
+    // 4. Simulator helper reports blocked vs allowed accurately
+    val previewBlocked =
+      AdButtonDetector.previewBlockEvaluation(
+        buttonText = "×",
+        viewId = "com.ad:id/cta_close_fake",
+        inCenterZone = false,
+        settings = settings,
+      )
+    assertTrue(previewBlocked.isBlocked)
+    assertEquals("r_fake_id", previewBlocked.matchedRule?.id)
+
+    val previewAllowed =
+      AdButtonDetector.previewBlockEvaluation(
+        buttonText = "広告をスキップ",
+        viewId = "com.ad:id/skip_btn",
+        inCenterZone = false,
+        settings = settings,
+      )
+    assertFalse(previewAllowed.isBlocked)
+    assertEquals(CandidateKind.SKIP_BUTTON, previewAllowed.matchedCandidateKind)
+  }
+
+  @Test
+  fun trimaMileageCollectionTapsTankAndStepRewardsWhileIgnoringShopAndAdButtons() {
+    val trimaHomeTank =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "歩数",
+            bounds = NodeRect(260, 2220, 440, 2320),
+            isClickable = true,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "タンクを回収する",
+            bounds = NodeRect(120, 1240, 960, 1380),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.Button",
+            text = "マイルを交換",
+            bounds = NodeRect(120, 1450, 960, 1580),
+            isClickable = true,
+          ),
+      )
+
+    val evalTank =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeTank,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalTank.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalTank.bestCandidate?.kind)
+    assertEquals("collect_mileage", evalTank.bestCandidate?.actionTag)
+    assertEquals(2, evalTank.bestCandidate?.clickableNodeId)
+
+    // When collect mileage is turned off, "タンクを回収する" is NOT tapped
+    val evalDisabled =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeTank,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(trimaAutoCollectMileage = false),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalDisabled.bestCandidate)
+
+    // During an active ad screen, "受け取る" must NEVER be tapped as Trima mileage
+    val adFakeReward =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.VideoView",
+            bounds = NodeRect(0, 0, 1080, 1800),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "報酬を受け取る",
+            bounds = NodeRect(140, 1880, 940, 2020),
+            isClickable = true,
+          ),
+      )
+    val evalAd =
+      AdButtonDetector.evaluate(
+        nodes = adFakeReward,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalAd.bestCandidate)
   }
 
   private fun node(

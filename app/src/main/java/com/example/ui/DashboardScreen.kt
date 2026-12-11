@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,6 +102,10 @@ fun DashboardScreen(
           activeTrapsCount = uiState.runtime.activeTrapsCount,
           trimaActionCount = uiState.stats.trimaActionCount,
           lastHostPackage = uiState.runtime.lastHostPackage,
+          isAdMutedByService = uiState.runtime.isAdMutedByService,
+          sessionElapsedMinutes = uiState.runtime.sessionElapsedMinutes,
+          sessionActionCount = uiState.runtime.sessionActionCount,
+          autoPauseReason = uiState.runtime.autoPauseReason,
           onToggleDetection = onToggleDetection,
           onToggleFloatingController = onToggleFloatingController,
         )
@@ -211,6 +217,7 @@ fun DashboardScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeroStatusCard(
   isAccessibilityReady: Boolean,
@@ -220,6 +227,10 @@ private fun HeroStatusCard(
   activeTrapsCount: Int,
   trimaActionCount: Int,
   lastHostPackage: String,
+  isAdMutedByService: Boolean,
+  sessionElapsedMinutes: Int,
+  sessionActionCount: Int,
+  autoPauseReason: String,
   onToggleDetection: (Boolean) -> Unit,
   onToggleFloatingController: (Boolean) -> Unit,
 ) {
@@ -355,10 +366,34 @@ private fun HeroStatusCard(
         }
       }
 
-      if (lastHostPackage.isNotBlank() || activeTrapsCount > 0 || trimaActionCount > 0) {
-        Row(
+      if (!isDetectionEnabled && autoPauseReason.isNotBlank()) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().testTag("auto_pause_reason_banner"),
+        ) {
+          Text(
+            text = autoPauseReason,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      }
+
+      if (
+        lastHostPackage.isNotBlank() ||
+          activeTrapsCount > 0 ||
+          trimaActionCount > 0 ||
+          isAdMutedByService ||
+          sessionActionCount > 0 ||
+          sessionElapsedMinutes > 0
+      ) {
+        FlowRow(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           if (lastHostPackage.isNotBlank()) {
             Surface(
@@ -371,6 +406,32 @@ private fun HeroStatusCard(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+          }
+          if (isAdMutedByService) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+            ) {
+              Text(
+                text = "広告消音中",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+          }
+          if (sessionActionCount > 0 || sessionElapsedMinutes > 0) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            ) {
+              Text(
+                text = "今回稼働: ${sessionElapsedMinutes}分 / ${sessionActionCount}回",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               )
             }

@@ -39,14 +39,18 @@ object VisualTemplateMatcher {
   )
 
   private val skipChevronTemplate: FloatArray by lazy { buildSkipChevronTemplate() }
+  private val singleChevronTemplate: FloatArray by lazy { buildSingleChevronTemplate() }
   private val skipNextBarTemplate: FloatArray by lazy { buildSkipNextBarTemplate() }
   private val rightArrowTemplate: FloatArray by lazy { buildRightArrowTemplate() }
+  private val circledRightArrowTemplate: FloatArray by lazy { buildCircledRightArrowTemplate() }
   private val closeTemplate: FloatArray by lazy { buildCloseXTemplate() }
   private val circledCloseTemplate: FloatArray by lazy { buildCircledCloseXTemplate() }
 
   private val skipChevronEdge: FloatArray by lazy { computeEdgeGrid(skipChevronTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
+  private val singleChevronEdge: FloatArray by lazy { computeEdgeGrid(singleChevronTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val skipNextBarEdge: FloatArray by lazy { computeEdgeGrid(skipNextBarTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val rightArrowEdge: FloatArray by lazy { computeEdgeGrid(rightArrowTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
+  private val circledRightArrowEdge: FloatArray by lazy { computeEdgeGrid(circledRightArrowTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val closeEdge: FloatArray by lazy { computeEdgeGrid(closeTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val circledCloseEdge: FloatArray by lazy { computeEdgeGrid(circledCloseTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
 
@@ -200,11 +204,25 @@ object VisualTemplateMatcher {
               if (allowSkip) {
                 val chevronScore =
                   hybridMatch(luma, edges, dsW, x, y, patchSize, skipChevronTemplate, skipChevronEdge)
+                val singleChevronScore =
+                  hybridMatch(luma, edges, dsW, x, y, patchSize, singleChevronTemplate, singleChevronEdge)
                 val barScore =
                   hybridMatch(luma, edges, dsW, x, y, patchSize, skipNextBarTemplate, skipNextBarEdge)
                 val arrowScore =
                   hybridMatch(luma, edges, dsW, x, y, patchSize, rightArrowTemplate, rightArrowEdge)
-                val skipScore = maxOf(chevronScore, barScore, arrowScore)
+                val circledArrowScore =
+                  hybridMatch(
+                    luma,
+                    edges,
+                    dsW,
+                    x,
+                    y,
+                    patchSize,
+                    circledRightArrowTemplate,
+                    circledRightArrowEdge,
+                  )
+                val skipScore =
+                  maxOf(chevronScore, singleChevronScore, barScore, arrowScore, circledArrowScore)
                 if (skipScore >= minConfidence && (bestSkip == null || skipScore > bestSkip.confidence)) {
                   bestSkip =
                     VisualMatchResult(
@@ -473,6 +491,36 @@ object VisualTemplateMatcher {
         val onShaft = abs(y - 9.5f) <= 1.0f && x in 4..14
         val onHead = distFromMidY <= 4.5f && abs(x - (15f - distFromMidY)) <= 1.1f
         arr[y * TEMPLATE_SIZE + x] = if (onShaft || onHead) 1f else 0f
+      }
+    }
+    return arr
+  }
+
+  internal fun buildSingleChevronTemplate(): FloatArray {
+    val arr = FloatArray(TEMPLATE_SIZE * TEMPLATE_SIZE)
+    for (y in 0 until TEMPLATE_SIZE) {
+      for (x in 0 until TEMPLATE_SIZE) {
+        val distFromMidY = abs(y - 9.5f)
+        val inYRange = y in 4..15
+        val chevronX = 12.5f - distFromMidY * 0.9f
+        arr[y * TEMPLATE_SIZE + x] = if (inYRange && abs(x - chevronX) <= 1.1f) 1f else 0f
+      }
+    }
+    return arr
+  }
+
+  internal fun buildCircledRightArrowTemplate(): FloatArray {
+    val arr = FloatArray(TEMPLATE_SIZE * TEMPLATE_SIZE)
+    val cx = 9.5f
+    val cy = 9.5f
+    for (y in 0 until TEMPLATE_SIZE) {
+      for (x in 0 until TEMPLATE_SIZE) {
+        val dist = hypot(x - cx, y - cy)
+        val onRing = dist in 7.1f..8.7f
+        val distFromMidY = abs(y - cy)
+        val onShaft = dist <= 5.5f && distFromMidY <= 0.9f && x in 5..12
+        val onHead = dist <= 5.5f && distFromMidY <= 3.5f && abs(x - (13.5f - distFromMidY)) <= 1.0f
+        arr[y * TEMPLATE_SIZE + x] = if (onRing || onShaft || onHead) 1f else 0f
       }
     }
     return arr

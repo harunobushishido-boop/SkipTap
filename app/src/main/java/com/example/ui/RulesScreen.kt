@@ -21,12 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardHide
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -34,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -65,10 +68,17 @@ fun RulesScreen(
   onAdaptiveBurstChange: (Boolean) -> Unit,
   onLearnTrapChange: (Boolean) -> Unit,
   onAutoTouchRevealChange: (Boolean) -> Unit,
+  onAutoMuteDuringAdsChange: (Boolean) -> Unit,
+  onAutoFreezeRecoveryChange: (Boolean) -> Unit,
+  onFreezeTimeoutSecChange: (Int) -> Unit,
+  onMaxSessionMinutesChange: (Int) -> Unit,
+  onMaxConsecutiveActionsChange: (Int) -> Unit,
+  onStopBelowBatteryPercentChange: (Int) -> Unit,
   onTrimaAutoPlayChange: (Boolean) -> Unit,
   onTrimaWatchCapsuleChange: (Boolean) -> Unit,
   onTrimaRetryChange: (Boolean) -> Unit,
   onTrimaCardGameChange: (Boolean) -> Unit,
+  onTrimaCollectMileageChange: (Boolean) -> Unit,
   onCloseButtonModeChange: (CloseButtonMode) -> Unit,
   onRedirectGuardModeChange: (RedirectGuardMode) -> Unit,
   onVisualFallbackChange: (Boolean) -> Unit,
@@ -77,6 +87,7 @@ fun RulesScreen(
   onRemoveSkipKeyword: (String) -> Unit,
   onAddBlockedKeyword: (String) -> Unit,
   onRemoveBlockedKeyword: (String) -> Unit,
+  onOpenCustomBlockRules: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val settings = uiState.settings
@@ -373,6 +384,137 @@ fun RulesScreen(
         }
       }
 
+      // 4.2 Ad Mute & Freeze Auto-Recovery
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.VolumeOff,
+          title = "広告自動ミュート・読み込み停止復帰",
+          subtitle = "広告中の消音と、読み込みフリーズ時の自動リカバリーを設定します",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("広告再生中の自動ミュート", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "動画広告を検知している間だけメディア音量を消音し、終了後に元の音量へ復帰します",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.autoMuteDuringAds,
+                onCheckedChange = onAutoMuteDuringAdsChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("auto_mute_ads_switch"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("フリーズ・読み込み停止の自動復帰", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  "「広告を読み込み中」や無反応画面が設定秒数以上続いたら自動で戻る操作を実行します",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.autoFreezeRecovery,
+                onCheckedChange = onAutoFreezeRecoveryChange,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("auto_freeze_recovery_switch"),
+              )
+            }
+
+            if (settings.autoFreezeRecovery) {
+              Column {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text("停止判定タイムアウト", style = MaterialTheme.typography.bodyLarge)
+                  Text(
+                    text = "${settings.freezeTimeoutSec} 秒",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                Slider(
+                  value = settings.freezeTimeoutSec.toFloat(),
+                  onValueChange = {
+                    onFreezeTimeoutSecChange((((it / 5f).roundToInt() * 5).coerceIn(15, 60)))
+                  },
+                  valueRange = 15f..60f,
+                  modifier = Modifier.testTag("freeze_timeout_slider"),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // 4.3 Continuous Session & Battery Safety Limiter
+      item {
+        RuleSectionCard(
+          icon = Icons.Rounded.BatteryChargingFull,
+          title = "連続稼働リミッター・バッテリー保護",
+          subtitle = "長時間の連続実行による発熱・バッテリー消耗・BOT判定を防止します",
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("連続稼働時間の上限", style = MaterialTheme.typography.titleMedium)
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              listOf(0 to "無制限", 15 to "15分", 30 to "30分", 60 to "60分", 120 to "120分").forEach { (mins, label) ->
+                FilterChip(
+                  selected = settings.maxSessionMinutes == mins,
+                  onClick = { onMaxSessionMinutesChange(mins) },
+                  label = { Text(label) },
+                  modifier = Modifier.testTag("max_session_min_$mins"),
+                )
+              }
+            }
+
+            Text("連続操作回数の上限", style = MaterialTheme.typography.titleMedium)
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              listOf(0 to "無制限", 20 to "20回", 40 to "40回", 80 to "80回", 150 to "150回").forEach { (count, label) ->
+                FilterChip(
+                  selected = settings.maxConsecutiveActions == count,
+                  onClick = { onMaxConsecutiveActionsChange(count) },
+                  label = { Text(label) },
+                  modifier = Modifier.testTag("max_actions_$count"),
+                )
+              }
+            }
+
+            Text("バッテリー低下時の自動停止（充電中は除外）", style = MaterialTheme.typography.titleMedium)
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              listOf(0 to "無効", 10 to "10%以下", 15 to "15%以下", 20 to "20%以下", 30 to "30%以下").forEach { (pct, label) ->
+                FilterChip(
+                  selected = settings.stopBelowBatteryPercent == pct,
+                  onClick = { onStopBelowBatteryPercentChange(pct) },
+                  label = { Text(label) },
+                  modifier = Modifier.testTag("stop_battery_$pct"),
+                )
+              }
+            }
+          }
+        }
+      }
+
       // 4.5. Trima (トリマ) Automation
       item {
         RuleSectionCard(
@@ -459,6 +601,26 @@ fun RulesScreen(
                   checked = settings.trimaAutoCardGame,
                   onCheckedChange = onTrimaCardGameChange,
                   modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_card_game_switch"),
+                )
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("タンク・歩数マイルを自動回収", style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    "トリマ内の「回収する」「受け取る」「チェックイン」等を安全判定で自動タップ",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = settings.trimaAutoCollectMileage,
+                  onCheckedChange = onTrimaCollectMileageChange,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("trima_collect_mileage_switch"),
                 )
               }
             }
@@ -569,6 +731,15 @@ fun RulesScreen(
               ) {
                 Icon(Icons.Rounded.Add, contentDescription = "除外ワードを追加")
               }
+            }
+
+            OutlinedButton(
+              onClick = onOpenCustomBlockRules,
+              modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("open_custom_block_rules_button"),
+            ) {
+              Text(
+                "カスタムブロック・学習ルール画面を開く (${settings.customBlockRules.size + settings.learnedTrapZones.size}件)"
+              )
             }
           }
         }
