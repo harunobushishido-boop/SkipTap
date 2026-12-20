@@ -67,74 +67,90 @@ class ScreenCaptureService : Service() {
       return START_NOT_STICKY
     }
 
-    startForegroundCompat()
-
-    val projectionManager =
-      getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-    val projection = projectionManager.getMediaProjection(resultCode, data)
-    if (projection == null) {
+    if (!startForegroundCompat()) {
       stopSelf()
       return START_NOT_STICKY
     }
 
-    cleanupCapture()
-    mediaProjection = projection
-    projection.registerCallback(projectionCallback, handler)
+    return try {
+      val projectionManager =
+        getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+      val projection = projectionManager.getMediaProjection(resultCode, data)
+      if (projection == null) {
+        stopSelf()
+        return START_NOT_STICKY
+      }
 
-    val metrics = resources.displayMetrics
-    val width = metrics.widthPixels.coerceAtLeast(360)
-    val height = metrics.heightPixels.coerceAtLeast(640)
-    val densityDpi = metrics.densityDpi
+      cleanupCapture()
+      mediaProjection = projection
+      projection.registerCallback(projectionCallback, handler)
 
-    val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-    imageReader = reader
-    virtualDisplay =
-      projection.createVirtualDisplay(
-        "SkipTapVisualCapture",
-        width,
-        height,
-        densityDpi,
-        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-        reader.surface,
-        null,
-        handler,
-      )
+      val metrics = resources.displayMetrics
+      val width = metrics.widthPixels.coerceAtLeast(360)
+      val height = metrics.heightPixels.coerceAtLeast(640)
+      val densityDpi = metrics.densityDpi
 
-    activeReader = reader
-    SettingsRepository.getInstance(applicationContext).apply {
-      updateRuntimeState { it.copy(isScreenCaptureActive = true) }
-      recordEvent(LogEventType.INFO, packageName, "画面認識フォールバック（MediaProjection）を開始しました")
+      val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+      imageReader = reader
+      virtualDisplay =
+        projection.createVirtualDisplay(
+          "SkipTapVisualCapture",
+          width,
+          height,
+          densityDpi,
+          DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+          reader.surface,
+          null,
+          handler,
+        )
+
+      activeReader = reader
+      SettingsRepository.getInstance(applicationContext).apply {
+        updateRuntimeState { it.copy(isScreenCaptureActive = true) }
+        recordEvent(LogEventType.INFO, packageName, "画面認識フォールバック（MediaProjection）を開始しました")
+      }
+      START_NOT_STICKY
+    } catch (_: Throwable) {
+      cleanupCapture()
+      SettingsRepository.getInstance(applicationContext).updateRuntimeState {
+        it.copy(isScreenCaptureActive = false)
+      }
+      stopSelf()
+      START_NOT_STICKY
     }
-
-    return START_NOT_STICKY
   }
 
-  private fun startForegroundCompat() {
-    createNotificationChannel()
-    val openIntent =
-      PendingIntent.getActivity(
-        this,
-        102,
-        Intent(this, MainActivity::class.java),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-      )
-    val notification: Notification =
-      NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle(getString(R.string.app_name))
-        .setContentText("画像認識フォールバックが待機中")
-        .setSmallIcon(android.R.drawable.ic_menu_view)
-        .setOngoing(true)
-        .setContentIntent(openIntent)
-        .build()
+  private fun startForegroundCompat(): Boolean {
+    return try {
+      createNotificationChannel()
+      val openIntent =
+        PendingIntent.getActivity(
+          this,
+          102,
+          Intent(this, MainActivity::class.java),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+      val notification: Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+          .setContentTitle(getString(R.string.app_name))
+          .setContentText("画像認識フォールバックが待機中")
+          .setSmallIcon(android.R.drawable.ic_menu_view)
+          .setOngoing(true)
+          .setContentIntent(openIntent)
+          .build()
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+      true
+    } catch (_: Throwable) {
+      false
     }
   }
 
@@ -156,12 +172,24 @@ class ScreenCaptureService : Service() {
 
   private fun cleanupCapture() {
     activeReader = null
-    virtualDisplay?.release()
+    try {
+      virtualDisplay?.release()
+    } catch (_: Throwable) {
+    }
     virtualDisplay = null
-    imageReader?.close()
+    try {
+      imageReader?.close()
+    } catch (_: Throwable) {
+    }
     imageReader = null
-    mediaProjection?.unregisterCallback(projectionCallback)
-    mediaProjection?.stop()
+    try {
+      mediaProjection?.unregisterCallback(projectionCallback)
+    } catch (_: Throwable) {
+    }
+    try {
+      mediaProjection?.stop()
+    } catch (_: Throwable) {
+    }
     mediaProjection = null
   }
 
@@ -188,7 +216,7 @@ class ScreenCaptureService : Service() {
       val reader = activeReader ?: return null
       val image = try {
         reader.acquireLatestImage()
-      } catch (_: Exception) {
+      } catch (_: Throwable) {
         null
       } ?: return null
 
@@ -212,10 +240,13 @@ class ScreenCaptureService : Service() {
             rawBitmap.recycle()
           }
         }
-      } catch (_: Exception) {
+      } catch (_: Throwable) {
         null
       } finally {
-        image.close()
+        try {
+          image.close()
+        } catch (_: Throwable) {
+        }
       }
     }
 
@@ -225,10 +256,13 @@ class ScreenCaptureService : Service() {
           putExtra(EXTRA_RESULT_CODE, resultCode)
           putExtra(EXTRA_RESULT_DATA, data)
         }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (_: Throwable) {
       }
     }
 

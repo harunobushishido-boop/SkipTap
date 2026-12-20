@@ -570,44 +570,76 @@ object AdButtonDetector {
     }
   }
 
+  private const val MAX_SNAPSHOT_NODES = 450
+  private const val MAX_SNAPSHOT_DEPTH = 28
+
+  private fun safeRecycle(node: AccessibilityNodeInfo?) {
+    if (node == null) return
+    try {
+      @Suppress("DEPRECATION")
+      node.recycle()
+    } catch (_: Throwable) {
+    }
+  }
+
   fun captureSnapshot(root: AccessibilityNodeInfo?): Map<Int, UiNodeSnapshot> {
     if (root == null) return emptyMap()
     val result = LinkedHashMap<Int, UiNodeSnapshot>()
     var nextId = 1
 
-    fun traverse(node: AccessibilityNodeInfo, parentId: Int?): Int {
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int): Int? {
+      if (depth > MAX_SNAPSHOT_DEPTH || result.size >= MAX_SNAPSHOT_NODES) return null
       val myId = nextId++
       val rect = Rect()
-      node.getBoundsInScreen(rect)
+      try {
+        node.getBoundsInScreen(rect)
+      } catch (_: Throwable) {
+        return null
+      }
+
+      val className = try { node.className?.toString().orEmpty() } catch (_: Throwable) { "" }
+      val viewId = try { node.viewIdResourceName.orEmpty() } catch (_: Throwable) { "" }
+      val text = try { node.text?.toString().orEmpty() } catch (_: Throwable) { "" }
+      val desc = try { node.contentDescription?.toString().orEmpty() } catch (_: Throwable) { "" }
+      val clickable = try { node.isClickable } catch (_: Throwable) { false }
+      val enabled = try { node.isEnabled } catch (_: Throwable) { false }
+      val visible = try { node.isVisibleToUser } catch (_: Throwable) { false }
+      val editable = try { node.isEditable } catch (_: Throwable) { false }
+      val childCount = try { node.childCount.coerceIn(0, 64) } catch (_: Throwable) { 0 }
+
       val childIds = mutableListOf<Int>()
-      for (i in 0 until node.childCount) {
-        val child = node.getChild(i) ?: continue
+      for (i in 0 until childCount) {
+        if (result.size >= MAX_SNAPSHOT_NODES) break
+        val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
         try {
-          childIds.add(traverse(child, myId))
+          val childId = traverse(child, myId, depth + 1)
+          if (childId != null) childIds.add(childId)
         } finally {
-          @Suppress("DEPRECATION")
-          child.recycle()
+          safeRecycle(child)
         }
       }
       result[myId] =
         UiNodeSnapshot(
           id = myId,
-          className = node.className?.toString().orEmpty(),
-          viewIdResourceName = node.viewIdResourceName.orEmpty(),
-          text = node.text?.toString().orEmpty(),
-          contentDescription = node.contentDescription?.toString().orEmpty(),
+          className = className,
+          viewIdResourceName = viewId,
+          text = text,
+          contentDescription = desc,
           bounds = NodeRect(rect.left, rect.top, rect.right, rect.bottom),
-          isClickable = node.isClickable,
-          isEnabled = node.isEnabled,
-          isVisibleToUser = node.isVisibleToUser,
-          isEditable = node.isEditable,
+          isClickable = clickable,
+          isEnabled = enabled,
+          isVisibleToUser = visible,
+          isEditable = editable,
           parentId = parentId,
           childIds = childIds,
         )
       return myId
     }
 
-    traverse(root, null)
+    try {
+      traverse(root, null, 0)
+    } catch (_: Throwable) {
+    }
     return result
   }
 
@@ -616,25 +648,35 @@ object AdButtonDetector {
     var nextId = 1
     var found: AccessibilityNodeInfo? = null
 
-    fun traverse(node: AccessibilityNodeInfo): Boolean {
+    fun traverse(node: AccessibilityNodeInfo, depth: Int): Boolean {
+      if (depth > MAX_SNAPSHOT_DEPTH || nextId > MAX_SNAPSHOT_NODES + 1) return false
       val myId = nextId++
       if (myId == targetSnapshotId) {
-        found = AccessibilityNodeInfo.obtain(node)
+        found =
+          try {
+            @Suppress("DEPRECATION")
+            AccessibilityNodeInfo.obtain(node)
+          } catch (_: Throwable) {
+            null
+          }
         return true
       }
-      for (i in 0 until node.childCount) {
-        val child = node.getChild(i) ?: continue
+      val childCount = try { node.childCount.coerceIn(0, 64) } catch (_: Throwable) { 0 }
+      for (i in 0 until childCount) {
+        val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
         try {
-          if (traverse(child)) return true
+          if (traverse(child, depth + 1)) return true
         } finally {
-          @Suppress("DEPRECATION")
-          child.recycle()
+          safeRecycle(child)
         }
       }
       return false
     }
 
-    traverse(root)
+    try {
+      traverse(root, 0)
+    } catch (_: Throwable) {
+    }
     return found
   }
 

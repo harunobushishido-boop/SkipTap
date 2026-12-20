@@ -59,7 +59,10 @@ class OverlayControllerService : Service() {
     repository = SettingsRepository.getInstance(applicationContext)
     windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    startForegroundCompat()
+    if (!startForegroundCompat()) {
+      stopSelf()
+      return
+    }
 
     if (!Settings.canDrawOverlays(this)) {
       stopSelf()
@@ -79,32 +82,37 @@ class OverlayControllerService : Service() {
     return START_STICKY
   }
 
-  private fun startForegroundCompat() {
-    createNotificationChannel()
-    val openAppIntent =
-      PendingIntent.getActivity(
-        this,
-        101,
-        Intent(this, MainActivity::class.java),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-      )
-    val notification =
-      NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle(getString(R.string.app_name))
-        .setContentText("フローティングHUDコントローラーを表示中")
-        .setSmallIcon(android.R.drawable.ic_media_ff)
-        .setOngoing(true)
-        .setContentIntent(openAppIntent)
-        .build()
+  private fun startForegroundCompat(): Boolean {
+    return try {
+      createNotificationChannel()
+      val openAppIntent =
+        PendingIntent.getActivity(
+          this,
+          101,
+          Intent(this, MainActivity::class.java),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+      val notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+          .setContentTitle(getString(R.string.app_name))
+          .setContentText("フローティングHUDコントローラーを表示中")
+          .setSmallIcon(android.R.drawable.ic_media_ff)
+          .setOngoing(true)
+          .setContentIntent(openAppIntent)
+          .build()
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+      true
+    } catch (_: Throwable) {
+      false
     }
   }
 
@@ -305,7 +313,10 @@ class OverlayControllerService : Service() {
           if (isDragging) {
             params.x = initialX + dx
             params.y = initialY + dy
-            wm.updateViewLayout(rootColumn, params)
+            try {
+              wm.updateViewLayout(rootColumn, params)
+            } catch (_: Throwable) {
+            }
           }
           true
         }
@@ -326,9 +337,14 @@ class OverlayControllerService : Service() {
       }
     }
 
-    wm.addView(rootColumn, params)
-    floatingView = rootColumn
-    repository.updateRuntimeState { it.copy(isOverlayActive = true) }
+    try {
+      wm.addView(rootColumn, params)
+      floatingView = rootColumn
+      repository.updateRuntimeState { it.copy(isOverlayActive = true) }
+    } catch (_: Throwable) {
+      floatingView = null
+      stopSelf()
+    }
   }
 
   private fun animateSnapToX(
@@ -437,10 +453,13 @@ class OverlayControllerService : Service() {
     fun start(context: Context) {
       if (!Settings.canDrawOverlays(context)) return
       val intent = Intent(context, OverlayControllerService::class.java)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (_: Throwable) {
       }
     }
 

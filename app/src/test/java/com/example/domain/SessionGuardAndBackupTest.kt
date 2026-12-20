@@ -250,4 +250,20 @@ class SessionGuardAndBackupTest {
       ).shouldPause
     )
   }
+
+  @Test
+  fun defaultAppSettingsDoesNotAutoPauseAtLowBattery() {
+    val defaults = AppSettings()
+    assertEquals(0, defaults.stopBelowBatteryPercent)
+    assertFalse(
+      SessionSafetyEvaluator.evaluate(
+        settings = defaults,
+        sessionStartedAtMs = 1_000L,
+        nowMs = 24 * 60 * 60_000L,
+        sessionActionCount = 500,
+        batteryPercent = 12,
+        isCharging = false,
+      ).shouldPause
+    )
+  }
 }

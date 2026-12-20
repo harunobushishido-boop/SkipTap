@@ -35,6 +35,7 @@ data class PermissionStatus(
   val overlayEnabled: Boolean = false,
   val notificationGranted: Boolean = true,
   val screenCaptureActive: Boolean = false,
+  val batteryOptimizationIgnored: Boolean = false,
 )
 
 data class MainUiState(
@@ -95,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val accessibilityOn = PermissionHelper.isAccessibilityServiceEnabled(ctx)
     val notifOn = PermissionHelper.hasNotificationPermission(ctx)
     val captureOn = ScreenCaptureService.isCapturing()
+    val batteryIgnored = PermissionHelper.isIgnoringBatteryOptimizations(ctx)
 
     _permissions.value =
       PermissionStatus(
@@ -102,6 +104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         overlayEnabled = overlayAllowed,
         notificationGranted = notifOn,
         screenCaptureActive = captureOn,
+        batteryOptimizationIgnored = batteryIgnored,
       )
 
     if (overlayAllowed && repository.settings.value.isFloatingControllerEnabled) {

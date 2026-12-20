@@ -67,6 +67,8 @@ class SettingsRepository private constructor(private val context: Context) {
     val STAT_TRAPS_LEARNED_COUNT = intPreferencesKey("stat_traps_learned_count")
     val STAT_TRIMA_ACTION_COUNT = intPreferencesKey("stat_trima_action_count")
     val MIGRATION_TRIMA_ONLY_V1 = booleanPreferencesKey("migration_trima_only_v1")
+    val MIGRATION_RELIABILITY_V2 = booleanPreferencesKey("migration_reliability_v2")
+    val AUTO_PAUSE_REASON = stringPreferencesKey("auto_pause_reason")
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -97,6 +99,14 @@ class SettingsRepository private constructor(private val context: Context) {
           prefs[Keys.FILTER_MODE] = FilterMode.TRIMA_ONLY.name
           prefs[Keys.AUTO_TOUCH_REVEAL] = false
           prefs[Keys.MIGRATION_TRIMA_ONLY_V1] = true
+        }
+        if (prefs[Keys.MIGRATION_RELIABILITY_V2] != true) {
+          // Previously stopBelowBatteryPercent defaulted to 15 and silently wrote DETECTION_ENABLED=false
+          // after ~1 day of use. Reset the silent default to 0 (disabled).
+          if ((prefs[Keys.STOP_BELOW_BATTERY_PERCENT] ?: 15) == 15) {
+            prefs[Keys.STOP_BELOW_BATTERY_PERCENT] = 0
+          }
+          prefs[Keys.MIGRATION_RELIABILITY_V2] = true
         }
       }
     }
@@ -135,7 +145,7 @@ class SettingsRepository private constructor(private val context: Context) {
             freezeTimeoutSec = (prefs[Keys.FREEZE_TIMEOUT_SEC] ?: 25).coerceIn(15, 60),
             maxSessionMinutes = (prefs[Keys.MAX_SESSION_MINUTES] ?: 0).coerceIn(0, 240),
             maxConsecutiveActions = (prefs[Keys.MAX_CONSECUTIVE_ACTIONS] ?: 0).coerceIn(0, 500),
-            stopBelowBatteryPercent = (prefs[Keys.STOP_BELOW_BATTERY_PERCENT] ?: 15).coerceIn(0, 50),
+            stopBelowBatteryPercent = (prefs[Keys.STOP_BELOW_BATTERY_PERCENT] ?: 0).coerceIn(0, 50),
             trimaAutoPlayEnabled = prefs[Keys.TRIMA_AUTO_PLAY] ?: true,
             trimaAutoWatchCapsule = prefs[Keys.TRIMA_AUTO_WATCH_CAPSULE] ?: true,
             trimaAutoRetry = prefs[Keys.TRIMA_AUTO_RETRY] ?: true,
@@ -157,6 +167,16 @@ class SettingsRepository private constructor(private val context: Context) {
           )
         }
         .collectLatest { loaded -> _settings.value = loaded }
+    }
+
+    scope.launch {
+      context.dataStore.data
+        .map { prefs -> prefs[Keys.AUTO_PAUSE_REASON].orEmpty() }
+        .collectLatest { reason ->
+          _runtimeState.update { state ->
+            if (state.autoPauseReason == reason) state else state.copy(autoPauseReason = reason)
+          }
+        }
     }
 
     scope.launch {
@@ -214,7 +234,22 @@ class SettingsRepository private constructor(private val context: Context) {
   }
 
   fun setDetectionEnabled(enabled: Boolean) {
-    scope.launch { context.dataStore.edit { it[Keys.DETECTION_ENABLED] = enabled } }
+    scope.launch {
+      context.dataStore.edit {
+        it[Keys.DETECTION_ENABLED] = enabled
+        if (enabled) {
+          it[Keys.AUTO_PAUSE_REASON] = ""
+        }
+      }
+    }
+    if (enabled) {
+      _runtimeState.update { it.copy(autoPauseReason = "", isPausedForLowBattery = false) }
+    }
+  }
+
+  fun setAutoPauseReason(reason: String) {
+    scope.launch { context.dataStore.edit { it[Keys.AUTO_PAUSE_REASON] = reason } }
+    _runtimeState.update { it.copy(autoPauseReason = reason) }
   }
 
   fun toggleDetectionEnabled() {

@@ -287,6 +287,12 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
                 }
               },
               onOpenOverlaySettings = { PermissionHelper.openOverlaySettings(context) },
+              onOpenBatteryOptimizationSettings = {
+                PermissionHelper.openBatteryOptimizationSettings(context)
+              },
+              onOpenAppDetailsSettings = {
+                PermissionHelper.openAppDetailsSettings(context)
+              },
               onRequestScreenCapture = requestScreenCapture,
               onStopScreenCapture = { viewModel.stopScreenCapture(context) },
               onRequestNotificationPermission = {

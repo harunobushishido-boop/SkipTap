@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
@@ -77,6 +78,8 @@ fun DashboardScreen(
   onSelectProfile: (PerformanceProfile) -> Unit,
   onOpenAccessibilitySettings: () -> Unit,
   onOpenOverlaySettings: () -> Unit,
+  onOpenBatteryOptimizationSettings: () -> Unit,
+  onOpenAppDetailsSettings: () -> Unit,
   onRequestScreenCapture: () -> Unit,
   onStopScreenCapture: () -> Unit,
   onRequestNotificationPermission: () -> Unit,
@@ -85,7 +88,9 @@ fun DashboardScreen(
   modifier: Modifier = Modifier,
 ) {
   val isReady = uiState.permissions.accessibilityEnabled
-  val isActive = isReady && uiState.settings.isDetectionEnabled
+  val isServiceConnected = uiState.runtime.isAccessibilityConnected
+  val isZombieService = isReady && !isServiceConnected
+  val isActive = isReady && isServiceConnected && uiState.settings.isDetectionEnabled && !uiState.runtime.isPausedForLowBattery
 
   Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
@@ -96,6 +101,7 @@ fun DashboardScreen(
       item {
         HeroStatusCard(
           isAccessibilityReady = isReady,
+          isServiceConnected = isServiceConnected,
           isDetectionEnabled = uiState.settings.isDetectionEnabled,
           isFloatingEnabled = uiState.settings.isFloatingControllerEnabled,
           statusMessage = uiState.runtime.lastStatusMessage,
@@ -106,8 +112,11 @@ fun DashboardScreen(
           sessionElapsedMinutes = uiState.runtime.sessionElapsedMinutes,
           sessionActionCount = uiState.runtime.sessionActionCount,
           autoPauseReason = uiState.runtime.autoPauseReason,
+          isPausedForLowBattery = uiState.runtime.isPausedForLowBattery,
+          lastHeartbeatMs = uiState.runtime.lastHeartbeatMs,
           onToggleDetection = onToggleDetection,
           onToggleFloatingController = onToggleFloatingController,
+          onOpenAccessibilitySettings = onOpenAccessibilitySettings,
         )
       }
 
@@ -131,8 +140,11 @@ fun DashboardScreen(
       item {
         PermissionsSectionCard(
           permissions = uiState.permissions,
+          isZombieService = isZombieService,
           onOpenAccessibilitySettings = onOpenAccessibilitySettings,
           onOpenOverlaySettings = onOpenOverlaySettings,
+          onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+          onOpenAppDetailsSettings = onOpenAppDetailsSettings,
           onRequestScreenCapture = onRequestScreenCapture,
           onStopScreenCapture = onStopScreenCapture,
           onRequestNotificationPermission = onRequestNotificationPermission,
@@ -221,6 +233,7 @@ fun DashboardScreen(
 @Composable
 private fun HeroStatusCard(
   isAccessibilityReady: Boolean,
+  isServiceConnected: Boolean,
   isDetectionEnabled: Boolean,
   isFloatingEnabled: Boolean,
   statusMessage: String,
@@ -231,16 +244,20 @@ private fun HeroStatusCard(
   sessionElapsedMinutes: Int,
   sessionActionCount: Int,
   autoPauseReason: String,
+  isPausedForLowBattery: Boolean,
+  lastHeartbeatMs: Long,
   onToggleDetection: (Boolean) -> Unit,
   onToggleFloatingController: (Boolean) -> Unit,
+  onOpenAccessibilitySettings: () -> Unit,
 ) {
-  val isLive = isAccessibilityReady && isDetectionEnabled
+  val isZombieService = isAccessibilityReady && !isServiceConnected
+  val isLive = isAccessibilityReady && isServiceConnected && isDetectionEnabled && !isPausedForLowBattery
   val glowColor by
     animateColorAsState(
       targetValue =
         when {
-          !isAccessibilityReady -> MaterialTheme.colorScheme.error
-          isDetectionEnabled -> MaterialTheme.colorScheme.primary
+          !isAccessibilityReady || isZombieService -> MaterialTheme.colorScheme.error
+          isLive -> MaterialTheme.colorScheme.primary
           else -> MaterialTheme.colorScheme.secondary
         },
       label = "heroGlow",
@@ -287,7 +304,7 @@ private fun HeroStatusCard(
               Icon(
                 imageVector =
                   when {
-                    !isAccessibilityReady -> Icons.Rounded.WarningAmber
+                    !isAccessibilityReady || isZombieService -> Icons.Rounded.WarningAmber
                     isLive -> Icons.Rounded.PlayCircle
                     else -> Icons.Rounded.PauseCircle
                   },
@@ -302,6 +319,8 @@ private fun HeroStatusCard(
               text =
                 when {
                   !isAccessibilityReady -> "権限セットアップ待ち"
+                  isZombieService -> "サービス切断（要再接続）"
+                  isPausedForLowBattery -> "電池残量低下で一時待機中"
                   isLive -> "自動スキップ保護 稼働中"
                   else -> "監視を一時停止中"
                 },
@@ -366,24 +385,76 @@ private fun HeroStatusCard(
         }
       }
 
-      if (!isDetectionEnabled && autoPauseReason.isNotBlank()) {
+      if (isZombieService) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+          modifier = Modifier.fillMaxWidth().testTag("zombie_service_banner"),
+        ) {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "サービスがシステムにより停止されています（ユーザー補助を一度OFF→ONで再接続してください）。バッテリー設定を「制限なし」にすると再発を防げます。",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Button(
+              onClick = onOpenAccessibilitySettings,
+              colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+              modifier = Modifier.align(Alignment.End).minimumInteractiveComponentSize().testTag("zombie_reconnect_button"),
+            ) {
+              Text("ユーザー補助を開く")
+            }
+          }
+        }
+      }
+
+      if (isPausedForLowBattery) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().testTag("low_battery_pause_banner"),
+        ) {
+          Text(
+            text = autoPauseReason.ifBlank { "電池残量低下のため一時待機中です。充電または残量回復で自動的に再開します。" },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      } else if (!isDetectionEnabled) {
         Surface(
           shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
           modifier = Modifier.fillMaxWidth().testTag("auto_pause_reason_banner"),
         ) {
-          Text(
-            text = autoPauseReason,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-          )
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = autoPauseReason.ifBlank { "現在、自動スキップ・自動操作の監視が停止しています。" },
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Button(
+              onClick = { onToggleDetection(true) },
+              modifier = Modifier.align(Alignment.End).minimumInteractiveComponentSize().testTag("resume_monitoring_button"),
+            ) {
+              Text("監視を再開する")
+            }
+          }
         }
       }
 
       if (
-        lastHostPackage.isNotBlank() ||
+        (isServiceConnected && lastHeartbeatMs > 0L) ||
+          lastHostPackage.isNotBlank() ||
           activeTrapsCount > 0 ||
           trimaActionCount > 0 ||
           isAdMutedByService ||
@@ -395,6 +466,19 @@ private fun HeroStatusCard(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          if (isServiceConnected && lastHeartbeatMs > 0L) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            ) {
+              Text(
+                text = "サービス応答正常",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
+          }
           if (lastHostPackage.isNotBlank()) {
             Surface(
               shape = RoundedCornerShape(10.dp),
@@ -652,8 +736,11 @@ private fun StatTile(
 @Composable
 private fun PermissionsSectionCard(
   permissions: PermissionStatus,
+  isZombieService: Boolean,
   onOpenAccessibilitySettings: () -> Unit,
   onOpenOverlaySettings: () -> Unit,
+  onOpenBatteryOptimizationSettings: () -> Unit,
+  onOpenAppDetailsSettings: () -> Unit,
   onRequestScreenCapture: () -> Unit,
   onStopScreenCapture: () -> Unit,
   onRequestNotificationPermission: () -> Unit,
@@ -677,12 +764,39 @@ private fun PermissionsSectionCard(
       PermissionItemRow(
         icon = Icons.Rounded.AccessibilityNew,
         title = "ユーザー補助サービス (必須)",
-        description = "スキップボタン検出・自動タップ・誤遷移時の自動戻り実行に必要です。",
-        isGranted = permissions.accessibilityEnabled,
-        actionLabel = if (permissions.accessibilityEnabled) "設定を確認" else "許可する",
+        description =
+          if (isZombieService) "設定はONですが本体が切断されています。一度OFF→ONにして再接続してください。"
+          else "スキップボタン検出・自動タップ・誤遷移時の自動戻り実行に必要です。",
+        isGranted = permissions.accessibilityEnabled && !isZombieService,
+        actionLabel =
+          when {
+            isZombieService -> "再接続する"
+            permissions.accessibilityEnabled -> "設定を確認"
+            else -> "許可する"
+          },
         testTag = "permission_accessibility_button",
         onClick = onOpenAccessibilitySettings,
       )
+
+      PermissionItemRow(
+        icon = Icons.Rounded.BatteryChargingFull,
+        title = "バッテリー最適化の除外 (重要・推奨)",
+        description = "1日経つと動作しなくなる原因の多くは省電力による強制停止です。SkipTapを「最適化しない／制限なし」にし、「使っていないアプリの一時停止」もOFFにしてください。",
+        isGranted = permissions.batteryOptimizationIgnored,
+        actionLabel = if (permissions.batteryOptimizationIgnored) "設定を確認" else "制限なしにする",
+        testTag = "permission_battery_optimization_button",
+        onClick = onOpenBatteryOptimizationSettings,
+      )
+
+      OutlinedButton(
+        onClick = onOpenAppDetailsSettings,
+        modifier =
+          Modifier.fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("permission_app_details_button"),
+      ) {
+        Text("アプリ情報を開く（一時停止OFF・制限なし設定）")
+      }
 
       PermissionItemRow(
         icon = Icons.Rounded.Layers,

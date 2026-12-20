@@ -76,6 +76,8 @@ data class ServiceRuntimeState(
   val batteryPercent: Int = 100,
   val isCharging: Boolean = false,
   val autoPauseReason: String = "",
+  val isPausedForLowBattery: Boolean = false,
+  val lastHeartbeatMs: Long = 0L,
 )
 
 data class InstalledAppInfo(
@@ -479,7 +481,7 @@ data class AppSettings(
   val freezeTimeoutSec: Int = 25,
   val maxSessionMinutes: Int = 0,
   val maxConsecutiveActions: Int = 0,
-  val stopBelowBatteryPercent: Int = 15,
+  val stopBelowBatteryPercent: Int = 0,
   val trimaAutoPlayEnabled: Boolean = true,
   val trimaAutoWatchCapsule: Boolean = true,
   val trimaAutoRetry: Boolean = true,

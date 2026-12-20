@@ -497,7 +497,7 @@ fun RulesScreen(
               }
             }
 
-            Text("バッテリー低下時の自動停止（充電中は除外）", style = MaterialTheme.typography.titleMedium)
+            Text("バッテリー低下時の一時待機（充電で自動再開）", style = MaterialTheme.typography.titleMedium)
             FlowRow(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalArrangement = Arrangement.spacedBy(6.dp),

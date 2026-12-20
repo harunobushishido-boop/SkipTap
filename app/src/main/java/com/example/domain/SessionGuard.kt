@@ -133,7 +133,7 @@ object SessionSafetyEvaluator {
     ) {
       return SafetyCheckResult(
         shouldPause = true,
-        reason = "バッテリー残量が${batteryPercent}%（設定値${settings.stopBelowBatteryPercent}%以下）になったため自動停止しました",
+        reason = "バッテリー残量が${batteryPercent}%（設定値${settings.stopBelowBatteryPercent}%以下）になったため一時待機中です",
       )
     }
 
