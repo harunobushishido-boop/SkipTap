@@ -346,6 +346,16 @@ object AdButtonDetector {
       "label",
       "badge",
       "ⓘ",
+      "?",
+      "？",
+      "question",
+      "tooltip",
+      "guide",
+      "rule",
+      "ルール",
+      "ヘルプ",
+      "説明",
+      "遊び方",
     )
 
   private val keyboardPackageHints =
@@ -458,7 +468,7 @@ object AdButtonDetector {
   private val launcherKeywords =
     listOf("launcher", "trebuchet", "nexuslauncher", "quickstep", "home", "miui.home")
 
-  private val inAppExternalBrowserHints =
+  private val inAppBrowserToolbarIds =
     listOf(
       "url_bar",
       "location_bar",
@@ -470,9 +480,14 @@ object AdButtonDetector {
       "address_bar",
       "browser_url",
       "webview_url",
-      "play.google.com/store",
+    )
+
+  private val inAppBrowserToolbarTexts =
+    listOf(
       "chrome で開く",
+      "chromeで開く",
       "ブラウザで開く",
+      "play.google.com/store",
     )
 
   private val urlTextRegex = Regex("""^https?://[a-z0-9.-]+\.[a-z]{2,}.*""", RegexOption.IGNORE_CASE)
@@ -544,6 +559,79 @@ object AdButtonDetector {
     }
   }
 
+  private fun normalizeJapaneseText(input: String): String {
+    if (input.isBlank()) return ""
+    val sb = StringBuilder(input.length)
+    for (ch in input) {
+      when {
+        ch.isWhitespace() || ch == '\u3000' -> continue
+        ch in '\uFF01'..'\uFF5E' -> sb.append((ch.code - 0xFEE0).toChar().lowercaseChar())
+        ch == '\u2212' || ch == '\u2013' || ch == '\u2014' -> sb.append('-')
+        else -> sb.append(ch.lowercaseChar())
+      }
+    }
+    return sb.toString()
+  }
+
+  private val trimaCapsuleAmountRegex =
+    Regex("""\d+\+?(?:マイル|pt|ポイント|個)?で?カプセル(?:を)?(?:獲得|ゲット|受取|受け取)""")
+
+  private val trimaWatchVideoWithTargetRegex =
+    Regex("""動画(?:を)?(?:見|み)(?:て|る).*(?:カプセル|獲得|マイル|ガチャ|タンク|\d+\+?)""")
+
+  private fun isTrimaWatchCapsuleMatch(norm: String, inTrimaApp: Boolean): Boolean {
+    if (norm.isBlank()) return false
+    val watchVideo = norm.contains("動画を見て") || norm.contains("動画を見る") || norm.contains("動画をみて") || norm.contains("動画をみる")
+    if (watchVideo) {
+      if (
+        trimaWatchVideoWithTargetRegex.containsMatchIn(norm) ||
+          (inTrimaApp && (norm == "動画を見て" || norm == "動画を見る" || norm == "動画をみて" || norm == "動画をみる" || norm.length <= 28))
+      ) {
+        return true
+      }
+    }
+    if (norm.contains("60+カプセル獲得") || trimaCapsuleAmountRegex.containsMatchIn(norm)) {
+      return true
+    }
+    if (inTrimaApp) {
+      if (norm.contains("60+") && (norm.contains("獲得") || norm.contains("カプセル") || norm.contains("マイル"))) {
+        return true
+      }
+      if (
+        (norm.contains("60で") || norm.contains("60を") || norm.contains("60マイル")) &&
+          (norm.contains("カプセル") || norm.contains("獲得") || norm.contains("ゲット"))
+      ) {
+        return true
+      }
+      if (
+        norm.length <= 22 &&
+          (norm.contains("カプセルを獲得") ||
+            norm.contains("カプセルをゲット") ||
+            norm.contains("カプセル獲得") ||
+            norm.contains("動画でカプセル"))
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun hasTrimaHomeScreenIndicators(nodes: Map<Int, UiNodeSnapshot>): Boolean {
+    return nodes.values.any { n ->
+      if (!n.isVisibleToUser) return@any false
+      val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
+      norm.contains("マイページ") ||
+        norm.contains("歩数") ||
+        norm.contains("動画を見て") ||
+        norm.contains("60+獲得") ||
+        norm.contains("カプセルを獲得") ||
+        norm.contains("ガチャwチャンス") ||
+        norm.contains("再チャレンジ") ||
+        norm.contains("獲得！") ||
+        norm.contains("トランプ")
+    }
+  }
+
   fun isInAppExternalLandingPage(
     nodes: Map<Int, UiNodeSnapshot>,
     currentPackage: String,
@@ -558,15 +646,25 @@ object AdButtonDetector {
         lastAdOrTapElapsedMs in 0L..15_000L
     if (!withinWindow) return false
 
+    // Never misclassify Trima's own home, capsule, reward, or card screens as an external browser page
+    if (isTrimaPackage(currentPackage) && hasTrimaHomeScreenIndicators(nodes)) {
+      return false
+    }
+
     val toolbarBottomLimit = (screenHeight * 0.18f).toInt().coerceAtLeast(180)
+    val maxToolbarTextHeight = (screenHeight * 0.12f).toInt().coerceAtLeast(120)
     return nodes.values.any { node ->
-      if (!node.isVisibleToUser) return@any false
-      val combined = "${node.viewIdResourceName} ${node.text} ${node.contentDescription}".lowercase()
-      if (inAppExternalBrowserHints.any { hint -> combined.contains(hint) }) return@any true
-      val trimmedText = node.text.trim()
-      node.bounds.top <= toolbarBottomLimit &&
-        !node.isEditable &&
-        urlTextRegex.matches(trimmedText)
+      if (!node.isVisibleToUser || node.bounds.width <= 4 || node.bounds.height <= 4) return@any false
+      val resIdLower = node.viewIdResourceName.lowercase()
+      if (inAppBrowserToolbarIds.any { hint -> resIdLower.contains(hint) }) return@any true
+
+      if (node.bounds.top <= toolbarBottomLimit && !node.isEditable && node.bounds.height <= maxToolbarTextHeight) {
+        val textLower = "${node.text} ${node.contentDescription}".lowercase()
+        if (inAppBrowserToolbarTexts.any { hint -> textLower.contains(hint) }) return@any true
+        val trimmedText = node.text.trim()
+        if (urlTextRegex.matches(trimmedText)) return@any true
+      }
+      false
     }
   }
 
@@ -803,19 +901,7 @@ object AdButtonDetector {
       settings.customBlockedKeywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
 
     val hasTrimaHomeChrome =
-      isTrimaPackage(activePackage) &&
-        nodes.values.any { n ->
-          if (!n.isVisibleToUser) return@any false
-          val norm = "${n.text} ${n.contentDescription}".replace(Regex("\\s+"), "").lowercase()
-          norm.contains("マイページ") ||
-            norm.contains("歩数") ||
-            norm.contains("動画を見て") ||
-            norm.contains("60+獲得") ||
-            norm.contains("ガチャwチャンス") ||
-            norm.contains("再チャレンジ") ||
-            norm.contains("獲得！") ||
-            norm.contains("トランプ")
-        }
+      isTrimaPackage(activePackage) && hasTrimaHomeScreenIndicators(nodes)
     val hasVideoOrWebViewSurface =
       nodes.values.any { n ->
         if (!n.isVisibleToUser) return@any false
@@ -1220,7 +1306,7 @@ object AdButtonDetector {
 
     for (n in nodes.values) {
       if (!n.isVisibleToUser) continue
-      val norm = "${n.text} ${n.contentDescription}".replace(Regex("\\s+"), "").lowercase()
+      val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
       val combinedLower = "${n.text} ${n.contentDescription} ${n.viewIdResourceName}".lowercase()
       val cls = n.className.lowercase()
       if (
@@ -1260,6 +1346,7 @@ object AdButtonDetector {
           norm.contains("歩数") ||
           norm.contains("タンク") ||
           norm.contains("マイル") ||
+          norm.contains("カプセル") ||
           norm.contains("ログインボーナス") ||
           (norm.contains("あと") && norm.contains("回獲得"))
       ) {
@@ -1331,11 +1418,38 @@ object AdButtonDetector {
               norm.contains("引いて") ||
               norm.contains("！") ||
               norm.contains("。")
+          val nodeCombinedLower =
+            "${node.text} ${node.contentDescription} ${node.viewIdResourceName} ${clickable?.viewIdResourceName.orEmpty()} ${clickable?.contentDescription.orEmpty()}".lowercase()
+          val isHelpOrInfoNode =
+            nodeCombinedLower.contains("help") ||
+              nodeCombinedLower.contains("faq") ||
+              nodeCombinedLower.contains("info") ||
+              nodeCombinedLower.contains("question") ||
+              nodeCombinedLower.contains("tooltip") ||
+              nodeCombinedLower.contains("guide") ||
+              nodeCombinedLower.contains("rule") ||
+              nodeCombinedLower.contains("ヘルプ") ||
+              nodeCombinedLower.contains("ルール") ||
+              nodeCombinedLower.contains("説明") ||
+              nodeCombinedLower.contains("遊び方") ||
+              nodeCombinedLower.contains("詳細")
+          val targetBounds = clickable?.bounds ?: node.bounds
+          val targetWRatio = targetBounds.width.toFloat() / screenWidth
+          val targetHRatio = targetBounds.height.toFloat() / screenHeight
+          val targetCyRatio = targetBounds.centerY.toFloat() / screenHeight
+          val isPlayfieldCardQuestionMark =
+            (norm == "?" || norm == "？") &&
+              !isHelpOrInfoNode &&
+              targetWRatio in 0.11f..0.46f &&
+              targetHRatio in 0.065f..0.42f &&
+              targetCyRatio in 0.22f..0.82f
+
           if (
             cardGameContextText &&
               norm.isNotEmpty() &&
               norm.length <= 20 &&
               !isInstructionHeader &&
+              !isHelpOrInfoNode &&
               (clickable != null || isInsideWebView(node, nodes)) &&
               !norm.contains("閉じる") &&
               !norm.contains("スキップ") &&
@@ -1345,15 +1459,14 @@ object AdButtonDetector {
               !norm.contains("詳細") &&
               (norm == "カード" ||
                 norm == "トランプ" ||
-                norm == "?" ||
-                norm == "？" ||
+                isPlayfieldCardQuestionMark ||
                 norm.contains("カードを引") ||
                 norm.contains("トランプを引") ||
                 norm.contains("カードを選") ||
                 norm.contains("トランプを選") ||
                 (norm.contains("10倍") && (norm.contains("カード") || norm.contains("トランプ") || norm.contains("選") || norm.contains("引"))))
           ) {
-            val bounds = clickable?.bounds ?: node.bounds
+            val bounds = targetBounds
             if (bounds.area <= (screenArea * 0.40f).toLong() &&
               (!settings.learnTrapCoordinates || !isCoordinateTrapped(bounds.centerX, bounds.centerY))
             ) {
@@ -1392,6 +1505,9 @@ object AdButtonDetector {
                 !norm.contains("動画を見て") &&
                 !norm.contains("戻る") &&
                 !norm.contains("設定") &&
+                !norm.contains("ヘルプ") &&
+                !norm.contains("ルール") &&
+                !isHelpOrInfoNode &&
                 !multiplierLabelRegex.matches(norm) &&
                 norm.length <= 12
             if (
@@ -1469,12 +1585,10 @@ object AdButtonDetector {
       if (aggregatedText.isBlank() || aggregatedText.length > 160) continue
 
       val lowerAggregated = aggregatedText.lowercase()
-      val norm = aggregatedText.replace(Regex("\\s+"), "").lowercase()
+      val norm = normalizeJapaneseText(aggregatedText)
+      val isWatchCapsuleMatch = isTrimaWatchCapsuleMatch(norm, inTrimaApp)
       val isWatchOrGachaPhrase =
-        norm.contains("動画を見て") ||
-          norm.contains("動画を見る") ||
-          norm.contains("60+カプセル獲得") ||
-          (norm.contains("60+") && (norm.contains("獲得") || norm.contains("カプセル") || norm.contains("マイル"))) ||
+        isWatchCapsuleMatch ||
           norm.contains("ガチャwチャンス") ||
           norm.contains("wチャンスに挑戦") ||
           norm.contains("再チャレンジ") ||
@@ -1493,6 +1607,8 @@ object AdButtonDetector {
           norm.contains("あとで") ||
           norm.contains("獲得しました") ||
           norm.contains("獲得履歴") ||
+          norm.contains("獲得済み") ||
+          norm.contains("獲得済") ||
           norm.contains("上限に達") ||
           norm.contains("上限です") ||
           norm.contains("本日の上限") ||
@@ -1510,15 +1626,15 @@ object AdButtonDetector {
       val isExplanatorySentence =
         norm.contains("。") ||
           norm.contains("できます") ||
-          (norm.contains("！") && (!isWatchOrGachaPhrase || norm.length > 20)) ||
-          norm.length > 26
+          (norm.contains("！") && (!isWatchOrGachaPhrase || norm.length > 30)) ||
+          (if (isWatchOrGachaPhrase) norm.length > 38 else norm.length > 26)
       val allowDirectGestureNode =
         clickableTarget == null &&
           inTrimaApp &&
           !hasVideoSurface &&
           !isExplanatorySentence &&
           node.bounds.area <= (screenArea * 0.25f).toLong() &&
-          node.bounds.centerY < (screenHeight * 0.86f).toInt()
+          node.bounds.centerY < (screenHeight * 0.88f).toInt()
       if (clickableTarget == null && !allowDirectGestureNode) continue
       val effectiveTarget = clickableTarget ?: node
       if (effectiveTarget.bounds.area > (screenArea * 0.35f).toLong()) continue
@@ -1546,22 +1662,8 @@ object AdButtonDetector {
         continue
       }
 
-      val isWatchCapsuleMatch =
-        ((norm.contains("動画を見て") || norm.contains("動画を見る")) &&
-          (norm.contains("カプセル") ||
-            norm.contains("獲得") ||
-            norm.contains("マイル") ||
-            norm.contains("60+") ||
-            norm.contains("ガチャ") ||
-            norm.contains("タンク") ||
-            (inTrimaApp && (norm == "動画を見て" || norm == "動画を見る" || norm.length <= 28)))) ||
-          norm.contains("60+カプセル獲得") ||
-          (inTrimaApp &&
-            norm.contains("60+") &&
-            (norm.contains("獲得") || norm.contains("カプセル") || norm.contains("マイル")))
-
       val cyRatio = effectiveTarget.bounds.centerY.toFloat() / screenHeight
-      val isNotBottomTab = cyRatio < 0.86f
+      val isNotBottomTab = cyRatio < 0.88f
       val isStartGachaMatch =
         isNotBottomTab &&
           (norm.contains("ガチャを引") ||
@@ -1578,9 +1680,9 @@ object AdButtonDetector {
               cyRatio in 0.24f..0.84f &&
               (node.className.contains("Button", ignoreCase = true) || clickableTarget != null)))
 
-      if (settings.trimaAutoWatchCapsule && (isWatchCapsuleMatch || isStartGachaMatch)) {
-        val baseScore = if (hasTrimaMainNavOrHome) 460 else 360
-        val capsuleBonus = if (norm.contains("60+") || norm.contains("カプセル") || norm.contains("ガチャ")) 20 else 0
+      if (settings.trimaAutoWatchCapsule && isNotBottomTab && (isWatchCapsuleMatch || isStartGachaMatch)) {
+        val baseScore = if (hasTrimaMainNavOrHome || isWatchCapsuleMatch) 460 else 360
+        val capsuleBonus = if (norm.contains("60+") || norm.contains("60") || norm.contains("カプセル") || norm.contains("ガチャ")) 20 else 0
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
@@ -2207,8 +2309,8 @@ object AdButtonDetector {
     return zones.any { zone ->
       zone.enabled &&
         (zone.packageName.isBlank() || zone.packageName == "*" || zone.packageName == packageName) &&
-        abs(zone.normX - normX) <= 0.065f &&
-        abs(zone.normY - normY) <= 0.055f
+        abs(zone.normX - normX) <= 0.048f &&
+        abs(zone.normY - normY) <= 0.040f
     }
   }
 

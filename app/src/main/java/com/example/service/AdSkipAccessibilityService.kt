@@ -488,6 +488,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
     if (AdButtonDetector.isLauncherPackage(newPkg)) {
       lastHostPackage = ""
+      lastTapExecutedMs = 0L
+      lastTapKind = null
       updateAdAudioMute(false)
       freezeRecoveryTracker.reset()
       repository.updateRuntimeState {
@@ -508,7 +510,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
         lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
       )
     ) {
-      learnTrapIfTriggeredShortlyAfterTap(settings, now)
+      learnTrapIfTriggeredShortlyAfterTap(settings, now, fromExternalPackageRedirect = true)
       triggerAutoBackWithRecovery(
         pkg = newPkg,
         reason = "広告外サイト・ストア ($newPkg) への遷移を検知し、元の画面へ戻りました",
@@ -528,31 +530,61 @@ class AdSkipAccessibilityService : AccessibilityService() {
     }
   }
 
-  private fun learnTrapIfTriggeredShortlyAfterTap(settings: AppSettings, nowMs: Long) {
+  private fun learnTrapIfTriggeredShortlyAfterTap(
+    settings: AppSettings,
+    nowMs: Long,
+    fromExternalPackageRedirect: Boolean,
+  ) {
     if (!settings.learnTrapCoordinates) return
-    if (lastTapKind == CandidateKind.TRIMA_ACTION) return
-    if (nowMs - lastTapExecutedMs <= 7_000L && lastTapPackage.isNotBlank() && lastTapX > 0 && lastTapY > 0) {
-      trapMemory.recordTrap(
-        packageName = lastTapPackage,
-        centerX = lastTapX,
-        centerY = lastTapY,
-        label = lastTapLabel,
-        nowMs = nowMs,
-      )
-      val metrics = resources.displayMetrics
-      if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
-        repository.recordLearnedTrapZone(
-          packageName = lastTapPackage,
-          normX = lastTapX.toFloat() / metrics.widthPixels,
-          normY = lastTapY.toFloat() / metrics.heightPixels,
-          label = lastTapLabel,
+    val tapKind = lastTapKind ?: return
+    if (tapKind == CandidateKind.TRIMA_ACTION) {
+      lastTapExecutedMs = 0L
+      lastTapKind = null
+      return
+    }
+    val elapsedMs = nowMs - lastTapExecutedMs
+    if (elapsedMs in 0L..3_200L && lastTapPackage.isNotBlank() && lastTapX > 0 && lastTapY > 0) {
+      val pkg = lastTapPackage
+      val x = lastTapX
+      val y = lastTapY
+      val label = lastTapLabel
+
+      // Consume the tap attribution immediately so one redirect/back cycle can never double-count
+      lastTapExecutedMs = 0L
+      lastTapKind = null
+
+      val confirmedPersistent =
+        trapMemory.recordSuspiciousHit(
+          packageName = pkg,
+          centerX = x,
+          centerY = y,
+          label = label,
+          nowMs = nowMs,
+          confirmThreshold = 2,
+        )
+
+      if (fromExternalPackageRedirect && confirmedPersistent) {
+        val metrics = resources.displayMetrics
+        if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+          repository.recordLearnedTrapZone(
+            packageName = pkg,
+            normX = x.toFloat() / metrics.widthPixels,
+            normY = y.toFloat() / metrics.heightPixels,
+            label = label,
+          )
+        }
+        repository.recordEvent(
+          LogEventType.TRAP_LEARNED,
+          pkg,
+          "誤遷移トラップ学習（再発確認）: 「$label」($x, $y) を今後ブロック",
+        )
+      } else {
+        repository.recordEvent(
+          LogEventType.INFO,
+          pkg,
+          "一時回避: 「$label」($x, $y) 直後の遷移を検知（誤学習防止のため再発時のみ永続登録）",
         )
       }
-      repository.recordEvent(
-        LogEventType.TRAP_LEARNED,
-        lastTapPackage,
-        "誤遷移トラップ学習: 「$lastTapLabel」($lastTapX, $lastTapY) を今後ブロック",
-      )
       repository.updateRuntimeState {
         it.copy(activeTrapsCount = trapMemory.activeCount(nowMs))
       }
@@ -658,7 +690,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             lastAdOrTapElapsedMs = elapsedSinceAdOrTap,
           )
         ) {
-          learnTrapIfTriggeredShortlyAfterTap(settings, now)
+          learnTrapIfTriggeredShortlyAfterTap(settings, now, fromExternalPackageRedirect = false)
           triggerAutoBackWithRecovery(
             pkg = activePkg,
             reason = "アプリ内ブラウザ広告ページを検知したため前の画面へ戻りました",
@@ -1212,6 +1244,9 @@ class AdSkipAccessibilityService : AccessibilityService() {
             lastTapPackage = activePkg
             lastTapX = x.toInt()
             lastTapY = y.toInt()
+            lastTapKind =
+              if (matchType == VisualIconType.SKIP_CHEVRON) CandidateKind.SKIP_BUTTON
+              else CandidateKind.VERIFIED_CLOSE_BUTTON
             lastTapLabel = if (matchType == VisualIconType.SKIP_CHEVRON) ">> (画像認識)" else "× (画像認識)"
 
             val pct = (confidence * 100).toInt()

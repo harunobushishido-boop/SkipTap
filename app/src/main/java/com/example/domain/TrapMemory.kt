@@ -16,8 +16,17 @@ data class LearnedTrap(
  */
 class TrapMemory(private val defaultTtlMs: Long = 120_000L) {
 
+  private data class SuspiciousHit(
+    val packageName: String,
+    val centerX: Int,
+    val centerY: Int,
+    var count: Int,
+    var expiresAtMs: Long,
+  )
+
   private val lock = Any()
   private val traps = mutableListOf<LearnedTrap>()
+  private val suspiciousHits = mutableListOf<SuspiciousHit>()
 
   fun recordTrap(
     packageName: String,
@@ -48,6 +57,65 @@ class TrapMemory(private val defaultTtlMs: Long = 120_000L) {
     }
   }
 
+  /**
+   * Immediately blocks the coordinate in short-term memory to break redirect loops,
+   * and returns true ONLY when the same coordinate causes repeated redirects (>= confirmThreshold),
+   * preventing one-off false positives from permanently blacklisting legitimate buttons.
+   */
+  fun recordSuspiciousHit(
+    packageName: String,
+    centerX: Int,
+    centerY: Int,
+    label: String,
+    nowMs: Long = System.currentTimeMillis(),
+    confirmThreshold: Int = 2,
+    confirmWindowMs: Long = 600_000L,
+  ): Boolean {
+    synchronized(lock) {
+      pruneLocked(nowMs)
+      val existingTrap =
+        traps.any {
+          it.packageName == packageName &&
+            abs(it.centerX - centerX) <= 48 &&
+            abs(it.centerY - centerY) <= 48
+        }
+      if (!existingTrap) {
+        traps.add(
+          LearnedTrap(
+            packageName = packageName,
+            centerX = centerX,
+            centerY = centerY,
+            label = label,
+            expiresAtMs = nowMs + defaultTtlMs,
+          )
+        )
+      }
+
+      val existingHit =
+        suspiciousHits.firstOrNull {
+          it.packageName == packageName &&
+            abs(it.centerX - centerX) <= 56 &&
+            abs(it.centerY - centerY) <= 56
+        }
+      return if (existingHit != null) {
+        existingHit.count += 1
+        existingHit.expiresAtMs = nowMs + confirmWindowMs
+        existingHit.count >= confirmThreshold
+      } else {
+        suspiciousHits.add(
+          SuspiciousHit(
+            packageName = packageName,
+            centerX = centerX,
+            centerY = centerY,
+            count = 1,
+            expiresAtMs = nowMs + confirmWindowMs,
+          )
+        )
+        confirmThreshold <= 1
+      }
+    }
+  }
+
   fun isTrapped(
     packageName: String,
     centerX: Int,
@@ -73,10 +141,14 @@ class TrapMemory(private val defaultTtlMs: Long = 120_000L) {
   }
 
   fun clear() {
-    synchronized(lock) { traps.clear() }
+    synchronized(lock) {
+      traps.clear()
+      suspiciousHits.clear()
+    }
   }
 
   private fun pruneLocked(nowMs: Long) {
     traps.removeAll { it.expiresAtMs <= nowMs }
+    suspiciousHits.removeAll { it.expiresAtMs <= nowMs }
   }
 }

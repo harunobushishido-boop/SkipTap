@@ -1954,6 +1954,270 @@ class AdButtonDetectorTest {
     assertNull(evalAd.bestCandidate)
   }
 
+  @Test
+  fun trimaSixtyCapsuleVariantsAndFullwidthLabelsAreDetectedWhileClaimedIsIgnored() {
+    val validLabels =
+      listOf(
+        "60でカプセルを獲得",
+        "60+でカプセルを獲得",
+        "60＋でカプセルを獲得",
+        "６０＋でカプセルを獲得",
+        "動画を見て 60+ でカプセルを獲得",
+        "60マイルでカプセルを獲得",
+        "カプセルを獲得",
+      )
+    for (label in validLabels) {
+      val nodes =
+        mapOf(
+          1 to
+            node(
+              id = 1,
+              className = "android.widget.TextView",
+              text = label,
+              bounds = NodeRect(120, 1280, 960, 1410),
+              isClickable = false,
+            )
+        )
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          density = density,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNotNull("Expected candidate for label: $label", eval.bestCandidate)
+      assertEquals("Expected TRIMA_ACTION for label: $label", CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
+      assertEquals("Expected watch_capsule for label: $label", "watch_capsule", eval.bestCandidate?.actionTag)
+    }
+
+    // Split nodes ("60" + "でカプセルを獲得") inside clickable wrapper
+    val splitNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.LinearLayout",
+            bounds = NodeRect(100, 1260, 980, 1420),
+            isClickable = true,
+            childIds = listOf(2, 3),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "60",
+            bounds = NodeRect(180, 1300, 260, 1380),
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "でカプセルを獲得",
+            bounds = NodeRect(270, 1300, 860, 1380),
+            parentId = 1,
+          ),
+      )
+    val evalSplit =
+      AdButtonDetector.evaluate(
+        nodes = splitNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalSplit.bestCandidate)
+    assertEquals("watch_capsule", evalSplit.bestCandidate?.actionTag)
+
+    // Already claimed / history labels must NOT be tapped
+    val claimedNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "60でカプセルを獲得済み",
+            bounds = NodeRect(120, 1280, 960, 1410),
+            isClickable = true,
+          )
+      )
+    val evalClaimed =
+      AdButtonDetector.evaluate(
+        nodes = claimedNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalClaimed.bestCandidate)
+  }
+
+  @Test
+  fun inAppBrowserGuardIgnoresTrimaScreensAndBodyLinks() {
+    val trimaWithStoreLink =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "60でカプセルを獲得",
+            bounds = NodeRect(120, 1280, 960, 1410),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "play.google.com/store/apps/details?id=example",
+            bounds = NodeRect(120, 1500, 960, 1580),
+          ),
+      )
+    assertFalse(
+      AdButtonDetector.isInAppExternalLandingPage(
+        nodes = trimaWithStoreLink,
+        currentPackage = "jp.co.incrementp.milemobile",
+        screenHeight = screenH,
+        settings = AppSettings(redirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP),
+        lastAdOrTapElapsedMs = 1_000L,
+      )
+    )
+
+    val gameBodyLink =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "Chrome で開く",
+            bounds = NodeRect(120, 1800, 960, 1880),
+          )
+      )
+    assertFalse(
+      AdButtonDetector.isInAppExternalLandingPage(
+        nodes = gameBodyLink,
+        currentPackage = "com.example.game",
+        screenHeight = screenH,
+        settings = AppSettings(redirectGuardMode = RedirectGuardMode.ALWAYS_GUARD_HOST_APP),
+        lastAdOrTapElapsedMs = 1_000L,
+      )
+    )
+  }
+
+  @Test
+  fun trapMemoryRequiresRepeatedHitsBeforeConfirmingPersistentTrap() {
+    val memory = TrapMemory(defaultTtlMs = 60_000L)
+    val t0 = 10_000L
+    val firstConfirmed =
+      memory.recordSuspiciousHit("jp.co.incrementp.milemobile", 980, 140, "×", nowMs = t0)
+    assertFalse(firstConfirmed)
+    // Immediate loop protection IS active right away
+    assertTrue(memory.isTrapped("jp.co.incrementp.milemobile", 985, 138, nowMs = t0 + 1_000L))
+
+    // Second hit at same area confirms persistent trap
+    val secondConfirmed =
+      memory.recordSuspiciousHit("jp.co.incrementp.milemobile", 990, 145, "×", nowMs = t0 + 120_000L)
+    assertTrue(secondConfirmed)
+  }
+
+  @Test
+  fun questionMarkHelpButtonIsIgnoredWhileCardSizedQuestionTileWorks() {
+    // Small top-right "?" help button on Trima card game screen must NOT be tapped
+    val helpOnlyScreen =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "10倍カードを選ぼう！",
+            bounds = NodeRect(140, 320, 940, 420),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "?",
+            bounds = NodeRect(950, 90, 1040, 180),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.Button",
+            text = "？",
+            bounds = NodeRect(40, 90, 130, 180),
+            isClickable = true,
+          ),
+      )
+    val evalHelp =
+      AdButtonDetector.evaluate(
+        nodes = helpOnlyScreen,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalHelp.bestCandidate)
+
+    // Unlabeled top-right question/help icon on Trima reward modal must NOT be tapped
+    val modalWithQuestionIcon =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "計 20 獲得！",
+            bounds = NodeRect(260, 420, 820, 500),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.ImageButton",
+            viewId = "jp.co.incrementp.milemobile:id/btn_question",
+            bounds = NodeRect(950, 90, 1040, 180),
+            isClickable = true,
+          ),
+      )
+    val evalModalQuestion =
+      AdButtonDetector.evaluate(
+        nodes = modalWithQuestionIcon,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalModalQuestion.bestCandidate)
+
+    // Actual card-sized "?" playing card in the middle playfield SHOULD still work
+    val cardGridWithQuestion =
+      helpOnlyScreen +
+        (4 to
+          node(
+            id = 4,
+            className = "android.widget.Button",
+            text = "?",
+            bounds = NodeRect(120, 900, 360, 1250),
+            isClickable = true,
+          ))
+    val evalCard =
+      AdButtonDetector.evaluate(
+        nodes = cardGridWithQuestion,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalCard.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalCard.bestCandidate?.kind)
+    assertEquals("card_game", evalCard.bestCandidate?.actionTag)
+    assertEquals(4, evalCard.bestCandidate?.clickableNodeId)
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",
