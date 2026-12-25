@@ -773,6 +773,12 @@ class AdSkipAccessibilityService : AccessibilityService() {
             continue
           }
           matchedSomething = true
+          if (AdButtonDetector.isTrimaPackage(activePkg) && candidate.kind == CandidateKind.TRIMA_ACTION) {
+            Log.d(
+              TAG,
+              "Trima MATCHED tag=${candidate.actionTag} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId}",
+            )
+          }
           scheduleDelayedNodeTap(
             activePkg = activePkg,
             initialCandidate = candidate,
@@ -788,17 +794,22 @@ class AdSkipAccessibilityService : AccessibilityService() {
             snapshot.values
               .asSequence()
               .filter { n ->
+                if (!n.isVisibleToUser || n.bounds.height <= 4 || n.bounds.width <= 4) return@filter false
                 val raw = "${n.text} ${n.contentDescription}".trim()
                 raw.isNotEmpty() &&
                   (raw.contains("60") ||
                     raw.contains("動画") ||
                     raw.contains("広告") ||
                     raw.contains("カプセル") ||
-                    raw.contains("ガチャ"))
+                    raw.contains("ガチャ") ||
+                    raw.contains("獲得") ||
+                    raw.contains("タンク") ||
+                    raw.contains("?") ||
+                    raw.contains("？"))
               }
-              .take(6)
+              .take(10)
               .map { n ->
-                "['${n.text}'/'${n.contentDescription}' c=${n.isClickable} e=${n.isEnabled} v=${n.isVisibleToUser} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}]"
+                "['${n.text}'/'${n.contentDescription}' c=${n.isClickable} e=${n.isEnabled} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}]"
               }
               .toList()
           if (clues.isNotEmpty()) {

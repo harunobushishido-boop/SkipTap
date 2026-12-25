@@ -778,8 +778,8 @@ object AdButtonDetector {
     }
   }
 
-  private const val MAX_SNAPSHOT_NODES = 450
-  private const val MAX_SNAPSHOT_DEPTH = 28
+  private const val MAX_SNAPSHOT_NODES = 900
+  private const val MAX_SNAPSHOT_DEPTH = 36
 
   private fun safeRecycle(node: AccessibilityNodeInfo?) {
     if (node == null) return
