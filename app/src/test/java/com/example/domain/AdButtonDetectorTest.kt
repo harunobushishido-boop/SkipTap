@@ -2218,6 +2218,86 @@ class AdButtonDetectorTest {
     assertEquals(4, evalCard.bestCandidate?.clickableNodeId)
   }
 
+  @Test
+  fun trimaWatchVideoSixtyAndGachaGachaVariantsWorkWhileResultHeadersAndExplanationsAreIgnored() {
+    val positiveLabels =
+      listOf(
+        "60 を獲得",
+        "60獲得",
+        "60+を獲得",
+        "動画を見て60",
+        "動画を見て",
+        "動画で60獲得",
+        "ガチャガチャ",
+        "ガチャガチャを回す",
+        "ガチャをまわす",
+        "ガチャをひく",
+        "ガチャ(1)",
+        "カプセルガチャ",
+        "カプセルを開ける",
+      )
+    for (label in positiveLabels) {
+      val nodes =
+        mapOf(
+          1 to
+            node(
+              id = 1,
+              className = "android.widget.TextView",
+              text = label,
+              bounds = NodeRect(220, 1180, 860, 1320),
+              isClickable = false,
+            ),
+        )
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          density = density,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNotNull("Expected match for '$label'", eval.bestCandidate)
+      assertEquals("Expected TRIMA_ACTION for '$label'", CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
+      assertEquals("Expected watch_capsule for '$label'", "watch_capsule", eval.bestCandidate?.actionTag)
+    }
+
+    val ignoredLabels =
+      listOf(
+        "計 20 獲得！",
+        "計 60 獲得！",
+        "合計 60 獲得",
+        "60獲得！",
+        "動画を見て獲得できます。",
+        "動画を見ない",
+        "ガチャガチャのルール",
+        "60獲得済み",
+      )
+    for (label in ignoredLabels) {
+      val nodes =
+        mapOf(
+          1 to
+            node(
+              id = 1,
+              className = "android.widget.TextView",
+              text = label,
+              bounds = NodeRect(220, 900, 860, 1020),
+              isClickable = true,
+            ),
+        )
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          density = density,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNull("Expected '$label' to be ignored but got ${eval.bestCandidate}", eval.bestCandidate)
+    }
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",

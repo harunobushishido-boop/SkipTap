@@ -7,10 +7,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -564,12 +571,12 @@ class AdSkipAccessibilityService : AccessibilityService() {
         )
 
       if (fromExternalPackageRedirect && confirmedPersistent) {
-        val metrics = resources.displayMetrics
-        if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+        val screen = readRealScreenBounds()
+        if (screen.width > 0 && screen.height > 0) {
           repository.recordLearnedTrapZone(
             packageName = pkg,
-            normX = x.toFloat() / metrics.widthPixels,
-            normY = y.toFloat() / metrics.heightPixels,
+            normX = x.toFloat() / screen.width,
+            normY = y.toFloat() / screen.height,
             label = label,
           )
         }
@@ -650,7 +657,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
       handleForegroundPackageChange(observedForeground, settings)
     }
 
-    val metrics = resources.displayMetrics
+    val screen = readRealScreenBounds()
+    val metrics = screen.toLegacyCompat()
     var matchedSomething = false
     var anyCountdown = false
     var anyAdContext = (now - lastAdActivitySeenMs <= 20_000L)
@@ -1044,7 +1052,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
           if (!settings.isDetectionEnabled || isPausedForLowBattery) return@launch
 
           val (imeVisible, imeTopY) = inspectImeWindowState()
-          val metrics = resources.displayMetrics
+          val metrics = readRealScreenBounds().toLegacyCompat()
           val now = System.currentTimeMillis()
           val roots = collectCandidateWindowRoots()
 
@@ -1137,8 +1145,21 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 }
               }
 
+              val matchedClickableId = matched.clickableNodeId
+              val matchedLabel = matched.label
               if (!clicked) {
-                clicked = dispatchGestureTap(tappedPointX, tappedPointY)
+                clicked =
+                  dispatchGestureTap(
+                    x = tappedPointX,
+                    y = tappedPointY,
+                    onCancelled = {
+                      handleCancelledGestureFallback(
+                        activePkg = activePkg,
+                        clickableNodeId = matchedClickableId,
+                        label = matchedLabel,
+                      )
+                    },
+                  )
               }
 
               if (!clicked && !tryActionClickFirst && matched.clickableNodeId != null) {
@@ -1162,7 +1183,18 @@ class AdSkipAccessibilityService : AccessibilityService() {
 
           val finalCandidate = liveCandidate ?: initialCandidate
           if (!clicked && liveCandidate != null) {
-            clicked = dispatchGestureTap(tappedPointX, tappedPointY)
+            clicked =
+              dispatchGestureTap(
+                x = tappedPointX,
+                y = tappedPointY,
+                onCancelled = {
+                  handleCancelledGestureFallback(
+                    activePkg = activePkg,
+                    clickableNodeId = finalCandidate.clickableNodeId,
+                    label = finalCandidate.label,
+                  )
+                },
+              )
           }
 
           if (clicked) {
@@ -1311,7 +1343,49 @@ class AdSkipAccessibilityService : AccessibilityService() {
     }
   }
 
-  private fun dispatchGestureTap(x: Float, y: Float): Boolean {
+  private fun handleCancelledGestureFallback(
+    activePkg: String,
+    clickableNodeId: Int?,
+    label: String,
+  ) {
+    serviceScope.launch {
+      var fallbackClicked = false
+      if (clickableNodeId != null) {
+        val roots = collectCandidateWindowRoots()
+        try {
+          for (root in roots) {
+            val pkg = try { root.packageName?.toString().orEmpty() } catch (_: Throwable) { "" }
+            if (pkg.isNotBlank() && pkg != activePkg) continue
+            val targetNode = AdButtonDetector.findClickableNode(root, clickableNodeId)
+            if (targetNode != null) {
+              try {
+                fallbackClicked = targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+              } catch (_: Throwable) {
+              } finally {
+                safeRecycle(targetNode)
+              }
+            }
+            if (fallbackClicked) break
+          }
+        } finally {
+          for (r in roots) safeRecycle(r)
+        }
+      }
+      if (!fallbackClicked && ::repository.isInitialized) {
+        repository.recordEvent(
+          LogEventType.INFO,
+          activePkg,
+          "タップがシステムにキャンセルされました: 「$label」",
+        )
+      }
+    }
+  }
+
+  private fun dispatchGestureTap(
+    x: Float,
+    y: Float,
+    onCancelled: (() -> Unit)? = null,
+  ): Boolean {
     if (x <= 0f || y <= 0f) return false
     return try {
       val strokeSpec = HumanTapPlanner.computeStroke(x, y)
@@ -1322,10 +1396,60 @@ class AdSkipAccessibilityService : AccessibilityService() {
         }
       val stroke = GestureDescription.StrokeDescription(path, 0L, strokeSpec.durationMs)
       val gesture = GestureDescription.Builder().addStroke(stroke).build()
-      dispatchGesture(gesture, null, null)
+      val callback =
+        if (onCancelled != null) {
+          object : GestureResultCallback() {
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+              onCancelled()
+            }
+          }
+        } else {
+          null
+        }
+      val handler = if (callback != null) Handler(Looper.getMainLooper()) else null
+      dispatchGesture(gesture, callback, handler)
     } catch (t: Throwable) {
       Log.w(TAG, "dispatchGestureTap failed", t)
       false
+    }
+  }
+
+  private data class ScreenBounds(
+    val width: Int,
+    val height: Int,
+    val density: Float,
+  ) {
+    fun toLegacyCompat(): DisplayMetrics =
+      DisplayMetrics().also {
+        it.widthPixels = width
+        it.heightPixels = height
+        it.density = density
+      }
+  }
+
+  private fun readRealScreenBounds(): ScreenBounds {
+    val dm = resources.displayMetrics
+    val density = dm.density
+    return try {
+      val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+        val bounds = wm.currentWindowMetrics.bounds
+        val w = bounds.width().takeIf { it > 0 } ?: dm.widthPixels
+        val h = bounds.height().takeIf { it > 0 } ?: dm.heightPixels
+        ScreenBounds(w, h, density)
+      } else {
+        val display =
+          (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+        val realMetrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display?.getRealMetrics(realMetrics)
+        val w = realMetrics.widthPixels.takeIf { it > 0 } ?: dm.widthPixels
+        val h = realMetrics.heightPixels.takeIf { it > 0 } ?: dm.heightPixels
+        ScreenBounds(w, h, density)
+      }
+    } catch (_: Throwable) {
+      ScreenBounds(dm.widthPixels, dm.heightPixels, density)
     }
   }
 

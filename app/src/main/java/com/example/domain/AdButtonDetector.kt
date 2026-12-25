@@ -574,44 +574,132 @@ object AdButtonDetector {
   }
 
   private val trimaCapsuleAmountRegex =
-    Regex("""\d+\+?(?:マイル|pt|ポイント|個)?で?カプセル(?:を)?(?:獲得|ゲット|受取|受け取)""")
+    Regex("""(?<!\d)\d{2,3}\+?(?:マイル|pt|ポイント|個)?(?:で|を)?(?:カプセル|ガチャ|獲得|ゲット|受取|受け取)""")
 
   private val trimaWatchVideoWithTargetRegex =
-    Regex("""動画(?:を)?(?:見|み)(?:て|る).*(?:カプセル|獲得|マイル|ガチャ|タンク|\d+\+?)""")
+    Regex("""動画(?:を)?(?:見|み|視聴)(?:て|る|で)?.*(?:カプセル|獲得|ゲット|マイル|ガチャ|タンク|\d+\+?)""")
 
-  private fun isTrimaWatchCapsuleMatch(norm: String, inTrimaApp: Boolean): Boolean {
+  private val trimaWatchByVideoRegex =
+    Regex("""動画で(?:カプセル|ガチャ|獲得|ゲット|マイル|\d+\+?)""")
+
+  private val trimaRewardResultHeaderRegex =
+    Regex("""^(?:(?:計|合計)\d+.*獲得[!！]?|\d+(?:マイル|pt|ポイント|個)?獲得[!！])$""")
+
+  private val trimaBareGachaRegex =
+    Regex("""^ガチャ(?:ガチャ)?(?:\(\d+\)|×\d+|\d+回|[!！])?$""")
+
+  private fun isTrimaWatchCapsuleMatch(norm: String, trustedTrimaContext: Boolean): Boolean {
     if (norm.isBlank()) return false
-    val watchVideo = norm.contains("動画を見て") || norm.contains("動画を見る") || norm.contains("動画をみて") || norm.contains("動画をみる")
+    if (trimaRewardResultHeaderRegex.matches(norm) || norm.startsWith("計") || norm.startsWith("合計")) {
+      return false
+    }
+    if (norm.contains("見ない") || norm.contains("見ていない") || norm.contains("視聴しない")) {
+      return false
+    }
+    val watchVideo =
+      norm.contains("動画を見て") ||
+        norm.contains("動画を見る") ||
+        norm.contains("動画をみて") ||
+        norm.contains("動画をみる") ||
+        norm.contains("動画視聴") ||
+        norm.contains("動画を再生")
     if (watchVideo) {
       if (
         trimaWatchVideoWithTargetRegex.containsMatchIn(norm) ||
-          (inTrimaApp && (norm == "動画を見て" || norm == "動画を見る" || norm == "動画をみて" || norm == "動画をみる" || norm.length <= 28))
+          (trustedTrimaContext && norm.length <= 32)
       ) {
         return true
       }
     }
-    if (norm.contains("60+カプセル獲得") || trimaCapsuleAmountRegex.containsMatchIn(norm)) {
+    if (trimaWatchByVideoRegex.containsMatchIn(norm)) {
       return true
     }
-    if (inTrimaApp) {
-      if (norm.contains("60+") && (norm.contains("獲得") || norm.contains("カプセル") || norm.contains("マイル"))) {
+    if (
+      norm.contains("60+カプセル獲得") ||
+        Regex("""\d+\+?(?:マイル|pt|ポイント|個)?で?カプセル(?:を)?(?:獲得|ゲット|受取|受け取)""").containsMatchIn(norm)
+    ) {
+      return true
+    }
+    if (trustedTrimaContext) {
+      if (trimaCapsuleAmountRegex.containsMatchIn(norm) && norm.length <= 28) {
         return true
       }
       if (
-        (norm.contains("60で") || norm.contains("60を") || norm.contains("60マイル")) &&
-          (norm.contains("カプセル") || norm.contains("獲得") || norm.contains("ゲット"))
+        (norm.contains("60+") || norm.contains("60")) &&
+          (norm.contains("獲得") ||
+            norm.contains("ゲット") ||
+            norm.contains("カプセル") ||
+            norm.contains("マイル") ||
+            norm.contains("ガチャ")) &&
+          norm.length <= 26
       ) {
         return true
       }
       if (
-        norm.length <= 22 &&
+        norm.length <= 24 &&
           (norm.contains("カプセルを獲得") ||
             norm.contains("カプセルをゲット") ||
             norm.contains("カプセル獲得") ||
+            norm.contains("カプセルを受け取") ||
+            norm.contains("カプセル受取") ||
+            norm.contains("カプセルを開") ||
             norm.contains("動画でカプセル"))
       ) {
         return true
       }
+    }
+    return false
+  }
+
+  private fun isTrimaStartGachaMatch(
+    norm: String,
+    trustedTrimaContext: Boolean,
+    cyRatio: Float,
+    className: String,
+    hasClickableTarget: Boolean,
+  ): Boolean {
+    if (norm.isBlank() || norm.length > 26) return false
+    if (
+      norm.contains("ガチャを引") ||
+        norm.contains("ガチャをひ") ||
+        norm.contains("ガチャ引く") ||
+        norm.contains("ガチャひく") ||
+        norm.contains("ガチャを回") ||
+        norm.contains("ガチャをまわ") ||
+        norm.contains("ガチャ回す") ||
+        norm.contains("ガチャまわす") ||
+        norm.contains("ガチャに挑戦") ||
+        norm.contains("ガチャに挑") ||
+        norm.contains("ガチャを始め") ||
+        norm.contains("ガチャをはじめ") ||
+        norm.contains("ガチャスタート") ||
+        norm.contains("ガチャ開始") ||
+        norm.contains("動画でガチャ") ||
+        norm.contains("動画を見てガチャ") ||
+        norm.contains("無料でガチャ") ||
+        norm.contains("無料ガチャ") ||
+        norm.contains("今すぐガチャ") ||
+        norm.contains("もう一回ガチャ") ||
+        norm.contains("もう1回ガチャ") ||
+        norm.contains("ガチャる") ||
+        norm.contains("ガチャする") ||
+        norm.contains("ガチャをやる") ||
+        norm.contains("ガチャガチャ") ||
+        norm.contains("カプセルガチャ") ||
+        norm.contains("カプセルを回") ||
+        norm.contains("カプセルをまわ") ||
+        norm.contains("カプセルを引") ||
+        norm.contains("カプセルをひ")
+    ) {
+      return true
+    }
+    if (
+      trustedTrimaContext &&
+        trimaBareGachaRegex.matches(norm) &&
+        cyRatio in 0.14f..0.88f &&
+        (hasClickableTarget || className.contains("Button", ignoreCase = true) || norm.contains("ガチャガチャ") || norm.length <= 8)
+    ) {
+      return true
     }
     return false
   }
@@ -624,8 +712,11 @@ object AdButtonDetector {
         norm.contains("歩数") ||
         norm.contains("動画を見て") ||
         norm.contains("60+獲得") ||
+        norm.contains("60獲得") ||
+        norm.contains("60を獲得") ||
         norm.contains("カプセルを獲得") ||
         norm.contains("ガチャwチャンス") ||
+        norm.contains("ガチャガチャ") ||
         norm.contains("再チャレンジ") ||
         norm.contains("獲得！") ||
         norm.contains("トランプ")
@@ -1342,11 +1433,16 @@ object AdButtonDetector {
       }
       if (
         norm.contains("動画を見て") ||
+          norm.contains("動画を見る") ||
           norm.contains("マイページ") ||
           norm.contains("歩数") ||
           norm.contains("タンク") ||
           norm.contains("マイル") ||
           norm.contains("カプセル") ||
+          norm.contains("ガチャガチャ") ||
+          norm.contains("60+") ||
+          norm.contains("60獲得") ||
+          norm.contains("60を獲得") ||
           norm.contains("ログインボーナス") ||
           (norm.contains("あと") && norm.contains("回獲得"))
       ) {
@@ -1586,22 +1682,36 @@ object AdButtonDetector {
 
       val lowerAggregated = aggregatedText.lowercase()
       val norm = normalizeJapaneseText(aggregatedText)
-      val isWatchCapsuleMatch = isTrimaWatchCapsuleMatch(norm, inTrimaApp)
-      val isWatchOrGachaPhrase =
-        isWatchCapsuleMatch ||
-          norm.contains("ガチャwチャンス") ||
-          norm.contains("wチャンスに挑戦") ||
-          norm.contains("再チャレンジ") ||
-          norm.contains("ガチャを引") ||
-          norm.contains("ガチャを回") ||
-          norm.contains("動画でガチャ") ||
-          norm.contains("無料でガチャ") ||
-          norm.contains("無料ガチャ")
       val clickableTarget =
         if (node.isClickable) node
         else resolveTrimaClickableAncestor(node, nodes, screenWidth, screenHeight)
+      val preliminaryTarget = clickableTarget ?: node
+      val cyRatio = preliminaryTarget.bounds.centerY.toFloat() / screenHeight
+      val isNotBottomTab = cyRatio < 0.88f
+      val trustedTrimaContext = inTrimaApp || (hasTrimaMainNavOrHome && !hasAdOrCtaScreen)
+
+      val isWatchCapsuleMatch = isTrimaWatchCapsuleMatch(norm, trustedTrimaContext)
+      val isStartGachaMatch =
+        isNotBottomTab &&
+          isTrimaStartGachaMatch(
+            norm = norm,
+            trustedTrimaContext = trustedTrimaContext,
+            cyRatio = cyRatio,
+            className = node.className,
+            hasClickableTarget = clickableTarget != null,
+          )
+      val isWatchOrGachaPhrase =
+        isWatchCapsuleMatch ||
+          isStartGachaMatch ||
+          norm.contains("ガチャwチャンス") ||
+          norm.contains("wチャンスに挑戦") ||
+          norm.contains("再チャレンジ")
       if (
-        norm.contains("しない") ||
+        norm.contains("。") ||
+          norm.contains("しない") ||
+          norm.contains("見ない") ||
+          norm.contains("見ていない") ||
+          norm.contains("できません") ||
           norm.contains("キャンセル") ||
           norm.contains("やめる") ||
           norm.contains("あとで") ||
@@ -1614,6 +1724,9 @@ object AdButtonDetector {
           norm.contains("本日の上限") ||
           norm.contains("準備中") ||
           norm.contains("ヘルプ") ||
+          norm.contains("ルール") ||
+          norm.contains("遊び方") ||
+          norm.contains("説明") ||
           norm.contains("履歴") ||
           norm.contains("利用規約") ||
           (norm.contains("挑戦できます") && (clickableTarget == null || !isWatchOrGachaPhrase)) ||
@@ -1626,11 +1739,11 @@ object AdButtonDetector {
       val isExplanatorySentence =
         norm.contains("。") ||
           norm.contains("できます") ||
-          (norm.contains("！") && (!isWatchOrGachaPhrase || norm.length > 30)) ||
+          ((norm.contains("!") || norm.contains("！")) && (!isWatchOrGachaPhrase || norm.length > 32)) ||
           (if (isWatchOrGachaPhrase) norm.length > 38 else norm.length > 26)
       val allowDirectGestureNode =
         clickableTarget == null &&
-          inTrimaApp &&
+          trustedTrimaContext &&
           !hasVideoSurface &&
           !isExplanatorySentence &&
           node.bounds.area <= (screenArea * 0.25f).toLong() &&
@@ -1662,27 +1775,9 @@ object AdButtonDetector {
         continue
       }
 
-      val cyRatio = effectiveTarget.bounds.centerY.toFloat() / screenHeight
-      val isNotBottomTab = cyRatio < 0.88f
-      val isStartGachaMatch =
-        isNotBottomTab &&
-          (norm.contains("ガチャを引") ||
-            norm.contains("ガチャを回") ||
-            norm.contains("ガチャに挑戦") ||
-            norm.contains("ガチャを始め") ||
-            norm.contains("ガチャスタート") ||
-            norm.contains("動画でガチャ") ||
-            norm.contains("無料でガチャ") ||
-            norm.contains("無料ガチャ") ||
-            norm.contains("ガチャる") ||
-            (inTrimaApp &&
-              norm == "ガチャ" &&
-              cyRatio in 0.24f..0.84f &&
-              (node.className.contains("Button", ignoreCase = true) || clickableTarget != null)))
-
       if (settings.trimaAutoWatchCapsule && isNotBottomTab && (isWatchCapsuleMatch || isStartGachaMatch)) {
-        val baseScore = if (hasTrimaMainNavOrHome || isWatchCapsuleMatch) 460 else 360
-        val capsuleBonus = if (norm.contains("60+") || norm.contains("60") || norm.contains("カプセル") || norm.contains("ガチャ")) 20 else 0
+        val baseScore = if (hasTrimaMainNavOrHome || isWatchCapsuleMatch || isStartGachaMatch) 460 else 360
+        val capsuleBonus = if (norm.contains("60+") || norm.contains("60") || norm.contains("カプセル") || norm.contains("ガチャ") || norm.contains("動画")) 20 else 0
         actionCandidates.add(
           TapCandidate(
             nodeId = node.id,
