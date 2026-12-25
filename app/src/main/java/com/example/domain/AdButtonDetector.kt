@@ -577,10 +577,10 @@ object AdButtonDetector {
     Regex("""(?<!\d)\d{2,3}\+?(?:マイル|pt|ポイント|個)?(?:で|を)?(?:カプセル|ガチャ|獲得|ゲット|受取|受け取)""")
 
   private val trimaWatchVideoWithTargetRegex =
-    Regex("""動画(?:を)?(?:見|み|視聴)(?:て|る|で)?.*(?:カプセル|獲得|ゲット|マイル|ガチャ|タンク|\d+\+?)""")
+    Regex("""(?:動画|広告|cm)(?:を)?(?:見|み|視聴)(?:て|る|で)?.*(?:カプセル|獲得|ゲット|マイル|ガチャ|タンク|\d+\+?)""")
 
   private val trimaWatchByVideoRegex =
-    Regex("""動画で(?:カプセル|ガチャ|獲得|ゲット|マイル|\d+\+?)""")
+    Regex("""(?:動画|広告|cm)(?:で|の)(?:カプセル|ガチャ|獲得|ゲット|マイル|\d+\+?)""")
 
   private val trimaRewardResultHeaderRegex =
     Regex("""^(?:(?:計|合計)\d+.*獲得[!！]?|\d+(?:マイル|pt|ポイント|個)?獲得[!！])$""")
@@ -588,7 +588,11 @@ object AdButtonDetector {
   private val trimaBareGachaRegex =
     Regex("""^ガチャ(?:ガチャ)?(?:\(\d+\)|×\d+|\d+回|[!！])?$""")
 
-  private fun isTrimaWatchCapsuleMatch(norm: String, trustedTrimaContext: Boolean): Boolean {
+  private fun isTrimaWatchCapsuleMatch(
+    norm: String,
+    trustedTrimaContext: Boolean,
+    allowAdWordTrigger: Boolean = false,
+  ): Boolean {
     if (norm.isBlank()) return false
     if (trimaRewardResultHeaderRegex.matches(norm) || norm.startsWith("計") || norm.startsWith("合計")) {
       return false
@@ -603,7 +607,19 @@ object AdButtonDetector {
         norm.contains("動画をみる") ||
         norm.contains("動画視聴") ||
         norm.contains("動画を再生")
-    if (watchVideo) {
+    val watchAdOrCm =
+      allowAdWordTrigger &&
+        (norm.contains("広告を見て") ||
+          norm.contains("広告を見る") ||
+          norm.contains("広告をみて") ||
+          norm.contains("広告をみる") ||
+          norm.contains("広告視聴") ||
+          norm.contains("cmを見て") ||
+          norm.contains("cmを見る") ||
+          norm.contains("cmをみて") ||
+          norm.contains("cmをみる") ||
+          norm.contains("cm視聴"))
+    if (watchVideo || watchAdOrCm) {
       if (
         trimaWatchVideoWithTargetRegex.containsMatchIn(norm) ||
           (trustedTrimaContext && norm.length <= 32)
@@ -612,7 +628,10 @@ object AdButtonDetector {
       }
     }
     if (trimaWatchByVideoRegex.containsMatchIn(norm)) {
-      return true
+      val usesAdOrCmOnly = !norm.contains("動画")
+      if (!usesAdOrCmOnly || allowAdWordTrigger) {
+        return true
+      }
     }
     if (
       norm.contains("60+カプセル獲得") ||
@@ -625,7 +644,7 @@ object AdButtonDetector {
         return true
       }
       if (
-        (norm.contains("60+") || norm.contains("60")) &&
+        (norm.contains("60+") || norm.contains("+60") || norm.contains("60")) &&
           (norm.contains("獲得") ||
             norm.contains("ゲット") ||
             norm.contains("カプセル") ||
@@ -1516,8 +1535,10 @@ object AdButtonDetector {
               norm.contains("。")
           val nodeCombinedLower =
             "${node.text} ${node.contentDescription} ${node.viewIdResourceName} ${clickable?.viewIdResourceName.orEmpty()} ${clickable?.contentDescription.orEmpty()}".lowercase()
+          val isQuestionOrHelpLabel = norm == "?" || norm == "？"
           val isHelpOrInfoNode =
-            nodeCombinedLower.contains("help") ||
+            isQuestionOrHelpLabel ||
+              nodeCombinedLower.contains("help") ||
               nodeCombinedLower.contains("faq") ||
               nodeCombinedLower.contains("info") ||
               nodeCombinedLower.contains("question") ||
@@ -1530,15 +1551,6 @@ object AdButtonDetector {
               nodeCombinedLower.contains("遊び方") ||
               nodeCombinedLower.contains("詳細")
           val targetBounds = clickable?.bounds ?: node.bounds
-          val targetWRatio = targetBounds.width.toFloat() / screenWidth
-          val targetHRatio = targetBounds.height.toFloat() / screenHeight
-          val targetCyRatio = targetBounds.centerY.toFloat() / screenHeight
-          val isPlayfieldCardQuestionMark =
-            (norm == "?" || norm == "？") &&
-              !isHelpOrInfoNode &&
-              targetWRatio in 0.11f..0.46f &&
-              targetHRatio in 0.065f..0.42f &&
-              targetCyRatio in 0.22f..0.82f
 
           if (
             cardGameContextText &&
@@ -1555,7 +1567,6 @@ object AdButtonDetector {
               !norm.contains("詳細") &&
               (norm == "カード" ||
                 norm == "トランプ" ||
-                isPlayfieldCardQuestionMark ||
                 norm.contains("カードを引") ||
                 norm.contains("トランプを引") ||
                 norm.contains("カードを選") ||
@@ -1671,9 +1682,16 @@ object AdButtonDetector {
       if (node.bounds.centerX !in 0..screenWidth || node.bounds.centerY !in 0..screenHeight) continue
       if (isKeyboardNode(node, nodes)) continue
 
-      // Evaluate either clickable container (with aggregated child texts) or leaf text with clickable parent
+      // Evaluate clickable containers, compact non-clickable button wrappers (split sibling labels), or leaf text
+      val isCompactSplitWrapper =
+        !node.isClickable &&
+          inTrimaApp &&
+          !hasVideoSurface &&
+          node.childIds.size in 2..6 &&
+          node.bounds.area <= (screenArea * 0.14f).toLong() &&
+          node.bounds.height <= (screenHeight * 0.16f).toInt()
       val aggregatedText =
-        if (node.isClickable && node.bounds.area <= (screenArea * 0.35f).toLong()) {
+        if ((node.isClickable && node.bounds.area <= (screenArea * 0.35f).toLong()) || isCompactSplitWrapper) {
           collectSubtreeText(node, nodes)
         } else {
           "${node.text} ${node.contentDescription}".trim()
@@ -1690,7 +1708,12 @@ object AdButtonDetector {
       val isNotBottomTab = cyRatio < 0.88f
       val trustedTrimaContext = inTrimaApp || (hasTrimaMainNavOrHome && !hasAdOrCtaScreen)
 
-      val isWatchCapsuleMatch = isTrimaWatchCapsuleMatch(norm, trustedTrimaContext)
+      val isWatchCapsuleMatch =
+        isTrimaWatchCapsuleMatch(
+          norm = norm,
+          trustedTrimaContext = trustedTrimaContext,
+          allowAdWordTrigger = inTrimaApp && !hasVideoSurface,
+        )
       val isStartGachaMatch =
         isNotBottomTab &&
           isTrimaStartGachaMatch(
@@ -1775,7 +1798,7 @@ object AdButtonDetector {
         continue
       }
 
-      if (settings.trimaAutoWatchCapsule && isNotBottomTab && (isWatchCapsuleMatch || isStartGachaMatch)) {
+      if (settings.trimaAutoWatchCapsule && isNotBottomTab && !hasVideoSurface && (isWatchCapsuleMatch || isStartGachaMatch)) {
         val baseScore = if (hasTrimaMainNavOrHome || isWatchCapsuleMatch || isStartGachaMatch) 460 else 360
         val capsuleBonus = if (norm.contains("60+") || norm.contains("60") || norm.contains("カプセル") || norm.contains("ガチャ") || norm.contains("動画")) 20 else 0
         actionCandidates.add(
@@ -2193,10 +2216,10 @@ object AdButtonDetector {
       ) {
         continue
       }
-      // Must be genuinely unlabeled OR a close/arrow symbol — never tap arbitrary text badges like "広告"
+      // Never blindly guess a completely unlabeled corner icon (toolbar "?"/help icons often lack descriptions).
+      // Only allow verified close or arrow skip symbols here.
       val isAllowedGlyph =
-        subtreeLower.isEmpty() ||
-          closeSymbols.contains(subtreeLower) ||
+        closeSymbols.contains(subtreeLower) ||
           arrowSkipSymbols.contains(subtreeLower)
       if (!isAllowedGlyph) continue
 

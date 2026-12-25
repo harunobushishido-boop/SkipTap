@@ -97,6 +97,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
   @Volatile private var lastTrimaSignature: String = ""
   @Volatile private var lastTrimaRetryTappedMs: Long = 0L
   @Volatile private var trimaCardFallbackTappedForRetry: Boolean = false
+  @Volatile private var lastTrimaDiagLogMs: Long = 0L
   @Volatile private var lastAttemptX: Int = 0
   @Volatile private var lastAttemptY: Int = 0
   @Volatile private var lastAttemptTimeMs: Long = 0L
@@ -778,6 +779,35 @@ class AdSkipAccessibilityService : AccessibilityService() {
             delayMs = settings.tapDelayMs,
           )
           break
+        } else if (
+          AdButtonDetector.isTrimaPackage(activePkg) &&
+            settings.trimaAutoPlayEnabled &&
+            now - lastTrimaDiagLogMs >= 5_000L
+        ) {
+          val clues =
+            snapshot.values
+              .asSequence()
+              .filter { n ->
+                val raw = "${n.text} ${n.contentDescription}".trim()
+                raw.isNotEmpty() &&
+                  (raw.contains("60") ||
+                    raw.contains("動画") ||
+                    raw.contains("広告") ||
+                    raw.contains("カプセル") ||
+                    raw.contains("ガチャ"))
+              }
+              .take(6)
+              .map { n ->
+                "['${n.text}'/'${n.contentDescription}' c=${n.isClickable} e=${n.isEnabled} v=${n.isVisibleToUser} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}]"
+              }
+              .toList()
+          if (clues.isNotEmpty()) {
+            lastTrimaDiagLogMs = now
+            Log.d(
+              TAG,
+              "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} clues=${clues.joinToString(" ")}",
+            )
+          }
         }
       }
 

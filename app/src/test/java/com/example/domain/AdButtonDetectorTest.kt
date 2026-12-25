@@ -747,7 +747,8 @@ class AdButtonDetectorTest {
       )
     assertNull(evalInAd.bestCandidate)
 
-    // On Trima's own reward result modal ("計 20 獲得！"), the top-right unlabeled × icon IS tapped
+    // On Trima's own reward result modal ("計 20 獲得！"), a completely unlabeled mystery icon
+    // (which could be "?" / help) must NOT be tapped blindly; only explicit close symbols are tapped.
     val resultModalNodes =
       videoCornerNodes +
         (3 to
@@ -758,7 +759,7 @@ class AdButtonDetectorTest {
             bounds = NodeRect(260, 420, 820, 500),
             isClickable = false,
           ))
-    val evalModal =
+    val evalModalUnlabeled =
       AdButtonDetector.evaluate(
         nodes = resultModalNodes,
         screenWidth = screenW,
@@ -767,9 +768,29 @@ class AdButtonDetectorTest {
         settings = AppSettings(),
         activePackage = "jp.co.incrementp.trima",
       )
-    assertNotNull(evalModal.bestCandidate)
-    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalModal.bestCandidate?.kind)
-    assertEquals(2, evalModal.bestCandidate?.clickableNodeId)
+    assertNull(evalModalUnlabeled.bestCandidate)
+
+    val evalModalExplicitClose =
+      AdButtonDetector.evaluate(
+        nodes =
+          resultModalNodes +
+            (4 to
+              node(
+                id = 4,
+                className = "android.widget.TextView",
+                text = "×",
+                bounds = NodeRect(940, 100, 1030, 190),
+                isClickable = true,
+              )),
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.trima",
+      )
+    assertNotNull(evalModalExplicitClose.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalModalExplicitClose.bestCandidate?.kind)
+    assertEquals(4, evalModalExplicitClose.bestCandidate?.clickableNodeId)
   }
 
   @Test
@@ -2192,7 +2213,7 @@ class AdButtonDetectorTest {
       )
     assertNull(evalModalQuestion.bestCandidate)
 
-    // Actual card-sized "?" playing card in the middle playfield SHOULD still work
+    // Even a card-sized bare "?" button must NOT be tapped as a card (never tap question marks)
     val cardGridWithQuestion =
       helpOnlyScreen +
         (4 to
@@ -2203,9 +2224,31 @@ class AdButtonDetectorTest {
             bounds = NodeRect(120, 900, 360, 1250),
             isClickable = true,
           ))
-    val evalCard =
+    val evalQuestionCard =
       AdButtonDetector.evaluate(
         nodes = cardGridWithQuestion,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull("Bare '?' should never be tapped", evalQuestionCard.bestCandidate)
+
+    // Explicit card buttons labeled "カード" still work
+    val cardGridWithExplicit =
+      helpOnlyScreen +
+        (5 to
+          node(
+            id = 5,
+            className = "android.widget.Button",
+            text = "カード",
+            bounds = NodeRect(120, 900, 360, 1250),
+            isClickable = true,
+          ))
+    val evalCard =
+      AdButtonDetector.evaluate(
+        nodes = cardGridWithExplicit,
         screenWidth = screenW,
         screenHeight = screenH,
         density = density,
@@ -2215,7 +2258,7 @@ class AdButtonDetectorTest {
     assertNotNull(evalCard.bestCandidate)
     assertEquals(CandidateKind.TRIMA_ACTION, evalCard.bestCandidate?.kind)
     assertEquals("card_game", evalCard.bestCandidate?.actionTag)
-    assertEquals(4, evalCard.bestCandidate?.clickableNodeId)
+    assertEquals(5, evalCard.bestCandidate?.clickableNodeId)
   }
 
   @Test
@@ -2296,6 +2339,108 @@ class AdButtonDetectorTest {
         )
       assertNull("Expected '$label' to be ignored but got ${eval.bestCandidate}", eval.bestCandidate)
     }
+
+    // Ad/CM watch phrases and compact non-clickable split-text wrapper ("60+" + "獲得")
+    val adWatchLabels = listOf("広告を見て60を獲得", "広告の60を獲得", "広告を見て", "CMを見て60+", "+60獲得")
+    for (label in adWatchLabels) {
+      val nodes =
+        mapOf(
+          1 to
+            node(
+              id = 1,
+              className = "android.widget.TextView",
+              text = label,
+              bounds = NodeRect(220, 1180, 860, 1320),
+              isClickable = false,
+            ),
+        )
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          density = density,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNotNull("Expected match for '$label'", eval.bestCandidate)
+      assertEquals("watch_capsule", eval.bestCandidate?.actionTag)
+    }
+
+    // Split non-clickable container holding "60+" and "獲得" as sibling TextViews
+    val splitNonClickableNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.LinearLayout",
+            text = "",
+            bounds = NodeRect(220, 1180, 860, 1340),
+            isClickable = false,
+            childIds = listOf(2, 3),
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "60+",
+            bounds = NodeRect(300, 1210, 480, 1310),
+            isClickable = false,
+            parentId = 1,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "獲得",
+            bounds = NodeRect(500, 1210, 740, 1310),
+            isClickable = false,
+            parentId = 1,
+          ),
+      )
+    val evalSplit =
+      AdButtonDetector.evaluate(
+        nodes = splitNonClickableNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalSplit.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, evalSplit.bestCandidate?.kind)
+    assertEquals("watch_capsule", evalSplit.bestCandidate?.actionTag)
+
+    // Ensure "広告を見て" is NOT tapped during an active video ad surface
+    val activeVideoNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.VideoView",
+            text = "",
+            bounds = NodeRect(0, 0, screenW, screenH),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.Button",
+            text = "広告を見て60を獲得",
+            bounds = NodeRect(220, 1180, 860, 1320),
+            isClickable = true,
+          ),
+      )
+    val evalVideo =
+      AdButtonDetector.evaluate(
+        nodes = activeVideoNodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull("Should not tap 広告を見て while full-screen video ad is playing", evalVideo.bestCandidate)
   }
 
   private fun node(
