@@ -816,8 +816,35 @@ class AdSkipAccessibilityService : AccessibilityService() {
             lastTrimaDiagLogMs = now
             Log.d(
               TAG,
-              "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} clues=${clues.joinToString(" ")}",
+              "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} watch=${settings.trimaAutoWatchCapsule} collect=${settings.trimaAutoCollectMileage} retry=${settings.trimaAutoRetry} clues=${clues.joinToString(" ")}",
             )
+            val yMin = (metrics.heightPixels * 0.55f).toInt()
+            val yMax = (metrics.heightPixels * 0.88f).toInt()
+            val lowerNodes =
+              snapshot.values
+                .asSequence()
+                .filter { n ->
+                  n.isVisibleToUser &&
+                    n.bounds.height > 8 &&
+                    n.bounds.width > 8 &&
+                    n.bounds.centerY in yMin..yMax &&
+                    (n.isClickable ||
+                      n.text.isNotBlank() ||
+                      n.contentDescription.isNotBlank() ||
+                      n.viewIdResourceName.isNotBlank())
+                }
+                .take(18)
+                .map { n ->
+                  val cls = n.className.substringAfterLast('.')
+                  val vid = n.viewIdResourceName.substringAfterLast('/')
+                  val txt = n.text.replace("\n", " ").take(20)
+                  val dsc = n.contentDescription.replace("\n", " ").take(20)
+                  "{$cls id=$vid '$txt'/'$dsc' c=${n.isClickable} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}}"
+                }
+                .toList()
+            if (lowerNodes.isNotEmpty()) {
+              Log.d(TAG, "Trima lowerNodes: ${lowerNodes.joinToString(" ")}")
+            }
           }
         }
       }

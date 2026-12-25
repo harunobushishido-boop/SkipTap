@@ -219,6 +219,45 @@ class AdButtonDetectorTest {
     assertNull(eval.bestCandidate)
     assertTrue(eval.adContextDetected)
     assertTrue(eval.countdownDetected)
+
+    // Trima home labels ("あと1回獲得できます", "あと635歩...") must NOT trigger ad countdown mode
+    val trimaHomeCounters =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "あと1回獲得できます",
+            bounds = NodeRect(245, 1100, 475, 1132),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.widget.TextView",
+            text = "まだまだ歩ける！あと635歩で4,000歩のマイル獲得だよ！",
+            bounds = NodeRect(32, 352, 420, 392),
+            isClickable = false,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "残り3回",
+            bounds = NodeRect(200, 1150, 400, 1190),
+            isClickable = false,
+          ),
+      )
+    val evalTrima =
+      AdButtonDetector.evaluate(
+        nodes = trimaHomeCounters,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        density = density,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertFalse(evalTrima.countdownDetected)
   }
 
   @Test

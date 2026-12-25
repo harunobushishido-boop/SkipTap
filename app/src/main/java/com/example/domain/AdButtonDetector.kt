@@ -389,8 +389,8 @@ object AdButtonDetector {
   private val countdownPatterns =
     listOf(
       Regex("""[1-9]\d*\s*秒後"""),
-      Regex("""あと\s*[1-9]\d*"""),
-      Regex("""残り\s*[1-9]\d*"""),
+      Regex("""あと\s*[1-9]\d*(?:\s*(?:秒|s\b|sec)|\s*$)""", RegexOption.IGNORE_CASE),
+      Regex("""残り\s*[1-9]\d*(?:\s*(?:秒|s\b|sec)|\s*$)""", RegexOption.IGNORE_CASE),
       Regex("""skip\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
       Regex("""reward\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
       Regex("""^[1-9]\d*\s*[s秒]?$""", RegexOption.IGNORE_CASE),
