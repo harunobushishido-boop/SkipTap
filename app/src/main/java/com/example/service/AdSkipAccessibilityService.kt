@@ -818,7 +818,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
               TAG,
               "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} watch=${settings.trimaAutoWatchCapsule} collect=${settings.trimaAutoCollectMileage} retry=${settings.trimaAutoRetry} clues=${clues.joinToString(" ")}",
             )
-            val yMin = (metrics.heightPixels * 0.55f).toInt()
+            val yMin = (metrics.heightPixels * 0.42f).toInt()
             val yMax = (metrics.heightPixels * 0.88f).toInt()
             val lowerNodes =
               snapshot.values
@@ -833,7 +833,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                       n.contentDescription.isNotBlank() ||
                       n.viewIdResourceName.isNotBlank())
                 }
-                .take(18)
+                .take(24)
                 .map { n ->
                   val cls = n.className.substringAfterLast('.')
                   val vid = n.viewIdResourceName.substringAfterLast('/')

@@ -2482,6 +2482,114 @@ class AdButtonDetectorTest {
     assertNull("Should not tap 広告を見て while full-screen video ad is playing", evalVideo.bestCandidate)
   }
 
+  @Test
+  fun trimaBlankViewGroupBetweenOrAndRemainingCountMatchesExactDeviceLayout() {
+    val w = 720
+    val h = 1640
+    val realDeviceNodes =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.TextView",
+            text = "または",
+            bounds = NodeRect(324, 900, 396, 935),
+            isClickable = false,
+          ),
+        2 to
+          node(
+            id = 2,
+            className = "android.view.ViewGroup",
+            text = "",
+            bounds = NodeRect(60, 952, 660, 1056),
+            isClickable = true,
+          ),
+        3 to
+          node(
+            id = 3,
+            className = "android.widget.TextView",
+            text = "あと1回獲得できます",
+            bounds = NodeRect(245, 1100, 475, 1132),
+            isClickable = false,
+          ),
+        4 to
+          node(
+            id = 4,
+            className = "android.view.ViewGroup",
+            viewId = "challenge-miles-carousel-banner",
+            text = "",
+            bounds = NodeRect(40, 1214, 680, 1434),
+            isClickable = true,
+          ),
+        5 to
+          node(
+            id = 5,
+            className = "android.widget.FrameLayout",
+            text = "楽天市場",
+            bounds = NodeRect(0, 1322, 720, 1434),
+            isClickable = true,
+          ),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = realDeviceNodes,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
+    assertEquals("watch_capsule", eval.bestCandidate?.actionTag)
+    assertEquals(2, eval.bestCandidate?.clickableNodeId)
+
+    // Incomplete screen ("たくさん歩いてマイルを獲得しよう！") must NOT tap anything
+    val incompleteNodes =
+      realDeviceNodes - 3 +
+        (6 to
+          node(
+            id = 6,
+            className = "android.widget.TextView",
+            text = "たくさん歩いてマイルを獲得しよう！",
+            bounds = NodeRect(156, 1100, 564, 1132),
+            isClickable = false,
+          ))
+    val evalIncomplete =
+      AdButtonDetector.evaluate(
+        nodes = incompleteNodes,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalIncomplete.bestCandidate)
+
+    // "あと0回獲得できます" must NOT tap anything
+    val zeroLeftNodes =
+      realDeviceNodes - 3 +
+        (7 to
+          node(
+            id = 7,
+            className = "android.widget.TextView",
+            text = "あと0回獲得できます",
+            bounds = NodeRect(245, 1100, 475, 1132),
+            isClickable = false,
+          ))
+    val evalZero =
+      AdButtonDetector.evaluate(
+        nodes = zeroLeftNodes,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalZero.bestCandidate)
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",

@@ -1879,7 +1879,106 @@ object AdButtonDetector {
       }
     }
 
+    if (actionCandidates.isEmpty() && settings.trimaAutoWatchCapsule && inTrimaApp && !hasVideoSurface) {
+      findTrimaAnchoredRewardButton(
+        nodes = nodes,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        settings = settings,
+      )?.let { return it }
+    }
+
     return actionCandidates.maxByOrNull { it.score }
+  }
+
+  private val trimaRemainingCountRegex = Regex("""あと([1-9]\d*)回(?:獲得|ゲット|受取|受け取|挑戦)""")
+
+  private fun findTrimaAnchoredRewardButton(
+    nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    settings: AppSettings,
+  ): TapCandidate? {
+    var remainingNode: UiNodeSnapshot? = null
+    var remainingCount = 0
+    val orNodes = mutableListOf<UiNodeSnapshot>()
+
+    for (n in nodes.values) {
+      if (!n.isVisibleToUser || n.bounds.width <= 4 || n.bounds.height <= 4) continue
+      val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
+      if (norm.isEmpty()) continue
+      val cxRatio = n.bounds.centerX.toFloat() / screenWidth
+      if (cxRatio !in 0.25f..0.75f) continue
+
+      val match = trimaRemainingCountRegex.find(norm)
+      if (match != null && norm.length <= 24) {
+        val cyRatio = n.bounds.centerY.toFloat() / screenHeight
+        if (cyRatio in 0.45f..0.86f) {
+          remainingNode = n
+          remainingCount = match.groupValues[1].toIntOrNull() ?: 1
+        }
+      } else if (norm == "または") {
+        orNodes.add(n)
+      }
+    }
+
+    val anchor = remainingNode ?: return null
+    val orAbove =
+      orNodes
+        .filter { it.bounds.bottom <= anchor.bounds.top && anchor.bounds.top - it.bounds.bottom <= (screenHeight * 0.25f).toInt() }
+        .maxByOrNull { it.bounds.bottom }
+
+    val maxGapPx = (screenHeight * 0.12f).toInt()
+    val excludedIdKeywords =
+      listOf("banner", "carousel", "challenge", "ad_", "adview", "help", "faq", "info", "question", "close", "cancel", "share", "setting", "shop")
+
+    var best: UiNodeSnapshot? = null
+    var bestGap = Int.MAX_VALUE
+    for (n in nodes.values) {
+      if (!n.isVisibleToUser || !n.isEnabled || !n.isClickable || n.isEditable) continue
+      val wRatio = n.bounds.width.toFloat() / screenWidth
+      val hRatio = n.bounds.height.toFloat() / screenHeight
+      val cxRatio = n.bounds.centerX.toFloat() / screenWidth
+      if (wRatio < 0.55f || hRatio !in 0.035f..0.14f || cxRatio !in 0.35f..0.65f) continue
+      if (n.bounds.bottom > anchor.bounds.top + 12) continue
+      val gapAboveAnchor = anchor.bounds.top - n.bounds.bottom
+      if (gapAboveAnchor > maxGapPx) continue
+      if (orAbove != null && n.bounds.top < orAbove.bounds.bottom - 12) continue
+
+      val lowerId = n.viewIdResourceName.lowercase()
+      if (excludedIdKeywords.any { lowerId.contains(it) }) continue
+      val subtreeLower = collectSubtreeText(n, nodes).lowercase()
+      if (
+        subtreeLower.contains("?") ||
+          subtreeLower.contains("？") ||
+          subtreeLower.contains("ヘルプ") ||
+          subtreeLower.contains("ルール") ||
+          subtreeLower.contains("閉じる") ||
+          subtreeLower.contains("しない") ||
+          ctaDangerKeywords.any { subtreeLower.contains(it) }
+      ) {
+        continue
+      }
+      if (matchCustomBlockRuleOnNode(n, n, nodes, settings.customBlockRules) != null) continue
+
+      val normalizedGap = gapAboveAnchor.coerceAtLeast(0)
+      if (normalizedGap < bestGap) {
+        bestGap = normalizedGap
+        best = n
+      }
+    }
+
+    val target = best ?: return null
+    return TapCandidate(
+      nodeId = target.id,
+      clickableNodeId = target.id,
+      kind = CandidateKind.TRIMA_ACTION,
+      label = "動画/マイル獲得ボタン (あと${remainingCount}回)",
+      bounds = target.bounds,
+      score = 510,
+      useGestureTap = true,
+      actionTag = "watch_capsule",
+    )
   }
 
   private fun collectSubtreeText(
