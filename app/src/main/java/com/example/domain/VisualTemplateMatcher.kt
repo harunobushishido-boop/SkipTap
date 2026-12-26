@@ -41,6 +41,7 @@ object VisualTemplateMatcher {
   private val skipChevronTemplate: FloatArray by lazy { buildSkipChevronTemplate() }
   private val singleChevronTemplate: FloatArray by lazy { buildSingleChevronTemplate() }
   private val skipNextBarTemplate: FloatArray by lazy { buildSkipNextBarTemplate() }
+  private val circledSkipNextBarTemplate: FloatArray by lazy { buildCircledSkipNextBarTemplate() }
   private val rightArrowTemplate: FloatArray by lazy { buildRightArrowTemplate() }
   private val circledRightArrowTemplate: FloatArray by lazy { buildCircledRightArrowTemplate() }
   private val closeTemplate: FloatArray by lazy { buildCloseXTemplate() }
@@ -49,6 +50,7 @@ object VisualTemplateMatcher {
   private val skipChevronEdge: FloatArray by lazy { computeEdgeGrid(skipChevronTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val singleChevronEdge: FloatArray by lazy { computeEdgeGrid(singleChevronTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val skipNextBarEdge: FloatArray by lazy { computeEdgeGrid(skipNextBarTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
+  private val circledSkipNextBarEdge: FloatArray by lazy { computeEdgeGrid(circledSkipNextBarTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val rightArrowEdge: FloatArray by lazy { computeEdgeGrid(rightArrowTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val circledRightArrowEdge: FloatArray by lazy { computeEdgeGrid(circledRightArrowTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
   private val closeEdge: FloatArray by lazy { computeEdgeGrid(closeTemplate, TEMPLATE_SIZE, TEMPLATE_SIZE) }
@@ -147,13 +149,13 @@ object VisualTemplateMatcher {
           )
         )
       }
-      // Top-right (common for >>, >|, or verified × including below status bar)
+      // Top-right (common for >>, >|, or verified × including slightly lower/larger buttons)
       add(
         RoiBox(
-          left = (w * 0.70f).toInt(),
+          left = (w * 0.68f).toInt(),
           top = (h * 0.02f).toInt(),
-          width = (w * 0.28f).toInt(),
-          height = (h * 0.25f).toInt(),
+          width = (w * 0.30f).toInt(),
+          height = (h * 0.30f).toInt(),
           allowSkip = true,
           allowClose = allowClose,
         )
@@ -163,8 +165,8 @@ object VisualTemplateMatcher {
         RoiBox(
           left = (w * 0.02f).toInt(),
           top = (h * 0.02f).toInt(),
-          width = (w * 0.28f).toInt(),
-          height = (h * 0.25f).toInt(),
+          width = (w * 0.30f).toInt(),
+          height = (h * 0.30f).toInt(),
           allowSkip = true,
           allowClose = allowClose,
         )
@@ -187,7 +189,7 @@ object VisualTemplateMatcher {
   ): VisualMatchResult? {
     var bestSkip: VisualMatchResult? = null
     var bestClose: VisualMatchResult? = null
-    val scales = listOf(20, 26, 34, 42, 52)
+    val scales = listOf(20, 26, 34, 42, 52, 66, 82)
 
     for (patchSize in scales) {
       if (patchSize >= dsW || patchSize >= dsH) continue
@@ -208,6 +210,17 @@ object VisualTemplateMatcher {
                   hybridMatch(luma, edges, dsW, x, y, patchSize, singleChevronTemplate, singleChevronEdge)
                 val barScore =
                   hybridMatch(luma, edges, dsW, x, y, patchSize, skipNextBarTemplate, skipNextBarEdge)
+                val circledBarScore =
+                  hybridMatch(
+                    luma,
+                    edges,
+                    dsW,
+                    x,
+                    y,
+                    patchSize,
+                    circledSkipNextBarTemplate,
+                    circledSkipNextBarEdge,
+                  )
                 val arrowScore =
                   hybridMatch(luma, edges, dsW, x, y, patchSize, rightArrowTemplate, rightArrowEdge)
                 val circledArrowScore =
@@ -222,7 +235,14 @@ object VisualTemplateMatcher {
                     circledRightArrowEdge,
                   )
                 val skipScore =
-                  maxOf(chevronScore, singleChevronScore, barScore, arrowScore, circledArrowScore)
+                  maxOf(
+                    chevronScore,
+                    singleChevronScore,
+                    barScore,
+                    circledBarScore,
+                    arrowScore,
+                    circledArrowScore,
+                  )
                 if (skipScore >= minConfidence && (bestSkip == null || skipScore > bestSkip.confidence)) {
                   bestSkip =
                     VisualMatchResult(
@@ -478,6 +498,31 @@ object VisualTemplateMatcher {
         val inTriangle = inYRange && x >= triLeft && x <= triRight
         val onBar = inYRange && x in 14..15
         arr[y * TEMPLATE_SIZE + x] = if (inTriangle || onBar) 1f else 0f
+      }
+    }
+    return arr
+  }
+
+  internal fun buildCircledSkipNextBarTemplate(): FloatArray {
+    val arr = FloatArray(TEMPLATE_SIZE * TEMPLATE_SIZE)
+    val cx = 9.5f
+    val cy = 9.5f
+    for (y in 0 until TEMPLATE_SIZE) {
+      for (x in 0 until TEMPLATE_SIZE) {
+        val dist = hypot(x - cx, y - cy)
+        val inCircle = dist <= 8.2f
+        val distFromMidY = abs(y - cy)
+        val inYRange = y in 6..13
+        val triLeft = 6.2f
+        val triRight = 11.4f - distFromMidY * 1.2f
+        val inTriangle = inYRange && x >= triLeft && x <= triRight
+        val onBar = inYRange && x in 12..13
+        arr[y * TEMPLATE_SIZE + x] =
+          when {
+            inTriangle || onBar -> 1f
+            inCircle -> 0.25f
+            else -> 0.9f
+          }
       }
     }
     return arr

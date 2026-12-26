@@ -149,6 +149,7 @@ object AdButtonDetector {
       "chevron",
       "skip_arrow",
       "right_arrow",
+      "advance",
       "右矢印",
       "矢印",
       "次へ",
@@ -162,6 +163,11 @@ object AdButtonDetector {
       "next_btn",
       "iv_next",
       "next_icon",
+      "next_ad",
+      "ad_next",
+      "interstitial_next",
+      "fb_next",
+      "meta_next",
       "btn_forward",
       "forward_btn",
       "right_arrow",
@@ -230,6 +236,8 @@ object AdButtonDetector {
       "✗",
       "✘",
       "╳",
+      "⨉",
+      "⨯",
       "❌",
       "❎",
       "ⓧ",
@@ -284,12 +292,20 @@ object AdButtonDetector {
       "close_button",
       "closebutton",
       "closebtn",
+      "close_container",
+      "close_layout",
+      "close_view",
+      "close_img",
+      "close_circle",
+      "circle_close",
       "iv_close",
       "img_close",
       "close_icon",
       "icon_close",
       "interstitial_close",
       "dismiss_btn",
+      "btn_dismiss",
+      "dismiss_button",
       "ia_close_button",
       "mbridge_iv_close",
       "mbridge_windvane_close",
@@ -442,6 +458,12 @@ object AdButtonDetector {
       "ad_choices",
       "広告",
       "sponsored",
+      "ads served by meta",
+      "served by meta",
+      "audience network",
+      "ad 1 of",
+      "ad 2 of",
+      "ad 3 of",
       "skip ad",
       "広告をスキップ",
       "広告を閉じる",
@@ -456,6 +478,8 @@ object AdButtonDetector {
       "mbridge",
       "admob",
     )
+
+  private val metaAdCounterRegex = Regex("""\bad\s*[1-9]\d*\s*of\s*[1-9]\d*\b""", RegexOption.IGNORE_CASE)
 
   private val browserAndStorePackages =
     setOf(
@@ -1039,6 +1063,19 @@ object AdButtonDetector {
           cls.contains("webview")) &&
           n.bounds.area > (screenArea * 0.35f).toLong()
       }
+    val metaAdContext =
+      nodes.values.any { n ->
+        if (!n.isVisibleToUser) return@any false
+        val combined = "${n.text} ${n.contentDescription}".lowercase()
+        combined.contains("ads served by meta") ||
+          combined.contains("served by meta") ||
+          combined.contains("audience network") ||
+          metaAdCounterRegex.containsMatchIn(combined)
+      }
+    if (metaAdContext) {
+      adContextDetected = true
+    }
+
     if (hasVideoOrWebViewSurface) {
       adContextDetected = true
     } else if (
@@ -1065,21 +1102,10 @@ object AdButtonDetector {
             norm.contains("倍になった")
         }
 
-    val hasTrimaMainHomeChrome =
-      isTrimaPackage(activePackage) &&
-        nodes.values.any { n ->
-          if (!n.isVisibleToUser) return@any false
-          val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
-          norm.contains("マイページ") ||
-            norm.contains("歩数") ||
-            norm.contains("タンク") ||
-            norm.contains("動画を見て")
-        }
-
+    // Allow blank × detection on Trima's share-result modal even when home-tab labels remain visible beneath the overlay.
     val trimaShareResultModalContext =
       isTrimaPackage(activePackage) &&
         !hasVideoOrWebViewSurface &&
-        !hasTrimaMainHomeChrome &&
         nodes.values.any { n ->
           if (!n.isVisibleToUser) return@any false
           val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
@@ -1264,10 +1290,14 @@ object AdButtonDetector {
       }
 
       // 2. Check Close (×) Buttons with smart anti-fake-× verification
+      val nodeWRatio = node.bounds.width.toFloat() / screenWidth
+      val nodeHRatio = node.bounds.height.toFloat() / screenHeight
+      val isCompactCloseWrapper = nodeWRatio <= 0.35f && nodeHRatio <= 0.14f
       val isWrapperCloseId =
-        lowerResId.contains("container") ||
+        (lowerResId.contains("container") ||
           lowerResId.contains("layout") ||
-          lowerResId.contains("wrapper")
+          lowerResId.contains("wrapper")) &&
+          !isCompactCloseWrapper
       val resIdCloseMatch = !isWrapperCloseId && matchesCloseResourceId(lowerResId)
       val textOrDescCloseMatch =
         matchesCloseTextOrDesc(lowerText, node.bounds, screenHeight, imeVisible) ||
@@ -1355,7 +1385,7 @@ object AdButtonDetector {
         // tap the verified small corner × coordinate directly via dispatchGesture instead of rejecting!
         val insideWebView = isInsideWebView(node, nodes)
         val useGesture = smallClickable == null || insideWebView
-        val tapBounds = if (useGesture || effectiveBounds.width >= 10) effectiveBounds else smallClickable!!.bounds
+        val tapBounds = if (useGesture || effectiveBounds.width >= 10) effectiveBounds else smallClickable?.bounds ?: effectiveBounds
 
         val cornerBonus = computeCornerScore(tapBounds, screenWidth, screenHeight)
         val resIdBonus = if (resIdCloseMatch) 80 else 0
@@ -1391,6 +1421,23 @@ object AdButtonDetector {
         settings = settings,
         isCoordinateTrapped = isCoordinateTrapped,
         allowBlankOnTrimaShareModal = trimaShareResultModalContext,
+      )?.let { candidates.add(it) }
+    }
+
+    // Meta Audience Network "Ad 1 of 2" often renders an icon-only circular ▶| skip button in the top-right corner.
+    if (
+      candidates.isEmpty() &&
+        !countdownDetected &&
+        metaAdContext &&
+        !imeVisible
+    ) {
+      findMetaCornerSkipCandidate(
+        nodes = nodes,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        density = density,
+        settings = settings,
+        isCoordinateTrapped = isCoordinateTrapped,
       )?.let { candidates.add(it) }
     }
 
@@ -2216,10 +2263,10 @@ object AdButtonDetector {
       return true
     }
 
-    // Allow uppercase/lowercase "x" / "ｘ" ONLY when keyboard is NOT open and strictly in top/corner area
+    // Allow uppercase/lowercase "x" / "ｘ" ONLY when keyboard is NOT open and in top/modal area
     if ((cleaned == "x" || cleaned == "ｘ") && !imeVisible && screenHeight > 0) {
       val normY = bounds.centerY.toFloat() / screenHeight
-      return normY <= 0.36f
+      return normY <= 0.42f
     }
     return false
   }
@@ -2271,11 +2318,11 @@ object AdButtonDetector {
         val wRatio = current.bounds.width.toFloat() / screenWidth
         val hRatio = current.bounds.height.toFloat() / screenHeight
         val areaRatio = current.bounds.area.toFloat() / screenArea.coerceAtLeast(1L)
-        val isCompactCornerButton = wRatio <= 0.35f && hRatio <= 0.16f && areaRatio <= 0.055f
+        val isCompactCornerButton = wRatio <= 0.42f && hRatio <= 0.18f && areaRatio <= 0.085f
         val isWidePillButton =
           wRatio <= 0.96f &&
-            hRatio <= 0.14f &&
-            areaRatio <= 0.12f &&
+            hRatio <= 0.15f &&
+            areaRatio <= 0.13f &&
             !current.className.contains("WebView", ignoreCase = true)
         if (isCompactCornerButton || isWidePillButton) {
           return current
@@ -2370,8 +2417,8 @@ object AdButtonDetector {
       return "偽×警戒: 極小サイズ (${widthDp.toInt()}dp)"
     }
 
-    val maxW = if (isTextCloseButton) 340f else 112f
-    val maxH = if (isTextCloseButton) 96f else 112f
+    val maxW = if (isTextCloseButton) 360f else 168f
+    val maxH = if (isTextCloseButton) 128f else 168f
     if (widthDp > maxW || heightDp > maxH) {
       return "偽×警戒: 過大サイズ (${widthDp.toInt()}x${heightDp.toInt()}dp)"
     }
@@ -2414,15 +2461,17 @@ object AdButtonDetector {
 
       val wDp = node.bounds.width / safeDensity
       val hDp = node.bounds.height / safeDensity
-      if (wDp !in 14f..68f || hDp !in 14f..68f) continue
+      if (wDp !in 14f..112f || hDp !in 14f..112f) continue
       val aspect = wDp / hDp.coerceAtLeast(1f)
-      if (aspect !in 0.55f..1.85f) continue
+      if (aspect !in 0.50f..2.00f) continue
 
       val normX = node.bounds.centerX.toFloat() / screenWidth
       val normY = node.bounds.centerY.toFloat() / screenHeight
-      val inTopCorner = normY in 0.015f..0.20f && (normX <= 0.20f || normX >= 0.80f)
+      val inTopCorner = normY in 0.015f..0.22f && (normX <= 0.22f || normX >= 0.78f)
       val inTrimaShareModalCloseSpot =
-        allowBlankOnTrimaShareModal && normX >= 0.72f && normY in 0.08f..0.42f
+        allowBlankOnTrimaShareModal &&
+          ((normX >= 0.65f && normY in 0.06f..0.46f) ||
+            (normX in 0.34f..0.66f && normY in 0.68f..0.94f))
       if (!inTopCorner && !inTrimaShareModalCloseSpot) continue
 
       val subtreeText = collectSubtreeText(node, nodes).trim()
@@ -2440,12 +2489,12 @@ object AdButtonDetector {
         closeSymbols.contains(subtreeLower) ||
           arrowSkipSymbols.contains(subtreeLower)
       // On Trima's "友達にシェアする" reward-result modal, the × button is a blank icon-font ViewGroup
-      // around y=22.5% (no text/desc/id). Keep strict glyph checks everywhere else so "?" icons are never tapped.
+      // (top-right around y=22.5% or bottom-center below the card). Keep strict glyph checks elsewhere so "?" icons are never tapped.
       val isBlankShareModalClose =
         inTrimaShareModalCloseSpot &&
           subtreeLower.isEmpty() &&
           node.contentDescription.isBlank() &&
-          node.childIds.size <= 3
+          node.childIds.size <= 4
       if (!isExplicitGlyph && !isBlankShareModalClose) continue
 
       if (settings.learnTrapCoordinates && isCoordinateTrapped(node.bounds.centerX, node.bounds.centerY)) {
@@ -2469,6 +2518,83 @@ object AdButtonDetector {
     return best
   }
 
+  /**
+   * Matches Meta Audience Network's icon-only circular ▶| skip button shown in the top-right corner
+   * on multi-ad screens (e.g. "Ad 1 of 2" / "Ads served by Meta"), while excluding mute/info/help icons.
+   */
+  private fun findMetaCornerSkipCandidate(
+    nodes: Map<Int, UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    density: Float,
+    settings: AppSettings,
+    isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean,
+  ): TapCandidate? {
+    val safeDensity = density.coerceAtLeast(1f)
+    var best: TapCandidate? = null
+
+    for (node in nodes.values) {
+      if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
+      if (isKeyboardNode(node, nodes)) continue
+      if (node.bounds.centerX !in 0..screenWidth || node.bounds.centerY !in 0..screenHeight) continue
+
+      val wDp = node.bounds.width / safeDensity
+      val hDp = node.bounds.height / safeDensity
+      if (wDp !in 18f..96f || hDp !in 18f..96f) continue
+      val aspect = wDp / hDp.coerceAtLeast(1f)
+      if (aspect !in 0.60f..1.65f) continue
+
+      val normX = node.bounds.centerX.toFloat() / screenWidth
+      val normY = node.bounds.centerY.toFloat() / screenHeight
+      if (normX < 0.76f || normY !in 0.04f..0.24f) continue
+
+      val clsLower = node.className.lowercase()
+      val isInteractiveOrIcon =
+        node.isClickable ||
+          clsLower.contains("image") ||
+          clsLower.contains("button")
+      if (!isInteractiveOrIcon) continue
+      if (node.childIds.size > 3) continue
+
+      val subtreeText = collectSubtreeText(node, nodes).trim()
+      val subtreeLower = subtreeText.lowercase()
+      val resId = node.viewIdResourceName.lowercase()
+      val combined = "$subtreeLower $resId ${node.contentDescription.lowercase()}"
+      if (
+        unlabeledCornerExcludeKeywords.any { combined.contains(it) } ||
+          hasDirectDangerCta(node) ||
+          ctaDangerKeywords.any { subtreeLower.contains(it) } ||
+          matchCustomBlockRuleOnNode(node, null, nodes, settings.customBlockRules) != null
+      ) {
+        continue
+      }
+      if (subtreeLower.length > 10 && !matchesSkipKeyword(subtreeLower, emptyList())) continue
+
+      val clickableTarget = resolveSmallClickableAncestor(node, nodes, screenWidth, screenHeight)
+      val tapBounds = clickableTarget?.bounds ?: node.bounds
+      if (tapBounds.width / safeDensity > 108f || tapBounds.height / safeDensity > 108f) continue
+      if (settings.learnTrapCoordinates && isCoordinateTrapped(tapBounds.centerX, tapBounds.centerY)) {
+        continue
+      }
+
+      val clickableBonus = if (node.isClickable || clickableTarget != null) 60 else 0
+      val score = 720 + clickableBonus + computeCornerScore(tapBounds, screenWidth, screenHeight)
+      if (best == null || score > best.score) {
+        best =
+          TapCandidate(
+            nodeId = node.id,
+            clickableNodeId = clickableTarget?.id ?: if (node.isClickable) node.id else null,
+            kind = CandidateKind.SKIP_BUTTON,
+            label = subtreeText.ifEmpty { "Meta Skip ▶|" },
+            bounds = tapBounds,
+            score = score,
+            useGestureTap = true,
+          )
+      }
+    }
+    return best
+  }
+
   private fun isInsideWebView(node: UiNodeSnapshot, nodes: Map<Int, UiNodeSnapshot>): Boolean {
     var current: UiNodeSnapshot? = node
     var depth = 0
@@ -2483,21 +2609,21 @@ object AdButtonDetector {
   private fun isInCornerZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normX = bounds.centerX.toFloat() / screenWidth
     val normY = bounds.centerY.toFloat() / screenHeight
-    val horizontalEdge = normX <= 0.30f || normX >= 0.70f
-    val verticalEdge = normY <= 0.36f || normY >= 0.72f
+    val horizontalEdge = normX <= 0.32f || normX >= 0.68f
+    val verticalEdge = normY <= 0.40f || normY >= 0.68f
     return horizontalEdge && verticalEdge
   }
 
   private fun isInCornerOrModalCloseZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normY = bounds.centerY.toFloat() / screenHeight
-    // Allow top/bottom corner buttons (including modal dialog top-right up to 36% Y)
-    // and circular × buttons centered directly above/below a modal card (<=14% or >=74% Y).
-    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.74f || normY <= 0.14f
+    // Allow top/bottom corner buttons (including modal dialog top-right up to 40% Y)
+    // and circular × buttons centered directly above/below a modal card (<=16% or >=70% Y).
+    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.70f || normY <= 0.16f
   }
 
   private fun isInEdgeOrBottomPillZone(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {
     val normY = bounds.centerY.toFloat() / screenHeight
-    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.72f || normY <= 0.18f
+    return isInCornerZone(bounds, screenWidth, screenHeight) || normY >= 0.68f || normY <= 0.22f
   }
 
   private fun isNearEdge(bounds: NodeRect, screenWidth: Int, screenHeight: Int): Boolean {

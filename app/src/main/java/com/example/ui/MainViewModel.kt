@@ -18,7 +18,10 @@ import com.example.data.FilterMode
 import com.example.data.InstalledAppInfo
 import com.example.data.RedirectGuardMode
 import com.example.data.ServiceRuntimeState
+import com.example.BuildConfig
 import com.example.data.SettingsRepository
+import com.example.domain.GitHubReleaseInfo
+import com.example.domain.GitHubUpdater
 import com.example.service.OverlayControllerService
 import com.example.service.PermissionHelper
 import com.example.service.ScreenCaptureService
@@ -38,6 +41,16 @@ data class PermissionStatus(
   val batteryOptimizationIgnored: Boolean = false,
 )
 
+data class GitHubUpdateUiState(
+  val isCheckingRelease: Boolean = false,
+  val isSyncingRules: Boolean = false,
+  val latestRelease: GitHubReleaseInfo? = null,
+  val statusMessage: String? = null,
+  val lastCheckedAtMs: Long = 0L,
+) {
+  val updateAvailable: Boolean get() = latestRelease?.isNewerThanCurrent == true
+}
+
 data class MainUiState(
   val settings: AppSettings = AppSettings(),
   val stats: DetectionStats = DetectionStats(),
@@ -47,6 +60,7 @@ data class MainUiState(
   val installedApps: List<InstalledAppInfo> = emptyList(),
   val appsLoading: Boolean = false,
   val backupStatusMessage: String? = null,
+  val githubUpdate: GitHubUpdateUiState = GitHubUpdateUiState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,6 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
   private val _appsLoading = MutableStateFlow(false)
   private val _backupStatusMessage = MutableStateFlow<String?>(null)
+  private val _githubUpdate = MutableStateFlow(GitHubUpdateUiState())
 
   val uiState: StateFlow<MainUiState> =
     combine(
@@ -67,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       _installedApps,
       _appsLoading,
       _backupStatusMessage,
+      _githubUpdate,
     ) { values ->
       @Suppress("UNCHECKED_CAST")
       MainUiState(
@@ -78,6 +94,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         installedApps = values[5] as List<InstalledAppInfo>,
         appsLoading = values[6] as Boolean,
         backupStatusMessage = values[7] as String?,
+        githubUpdate = values[8] as GitHubUpdateUiState,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -88,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   init {
     refreshPermissions()
     loadInstalledApps()
+    checkForGitHubUpdate(silent = true)
   }
 
   fun refreshPermissions() {
@@ -242,6 +260,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "復元失敗: ${err.message ?: "JSON形式が正しくありません"}"
           },
         )
+    }
+  }
+
+  fun checkForGitHubUpdate(silent: Boolean = false) {
+    if (_githubUpdate.value.isCheckingRelease) return
+    _githubUpdate.value =
+      _githubUpdate.value.copy(
+        isCheckingRelease = true,
+        statusMessage = if (silent) _githubUpdate.value.statusMessage else "GitHub Releases を確認中...",
+      )
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = GitHubUpdater.fetchLatestRelease(BuildConfig.VERSION_NAME)
+      val now = System.currentTimeMillis()
+      result.fold(
+        onSuccess = { info ->
+          val msg =
+            if (info.isNewerThanCurrent) {
+              "新しいバージョン ${info.tagName} が公開されています"
+            } else {
+              "最新バージョンです（現在 v${BuildConfig.VERSION_NAME} / 最新 ${info.tagName}）"
+            }
+          _githubUpdate.value =
+            _githubUpdate.value.copy(
+              isCheckingRelease = false,
+              latestRelease = info,
+              statusMessage = msg,
+              lastCheckedAtMs = now,
+            )
+          if (silent && info.isNewerThanCurrent) {
+            _backupStatusMessage.value = msg
+          }
+        },
+        onFailure = { err ->
+          _githubUpdate.value =
+            _githubUpdate.value.copy(
+              isCheckingRelease = false,
+              statusMessage = if (silent) null else (err.message ?: "更新確認に失敗しました"),
+              lastCheckedAtMs = now,
+            )
+        },
+      )
+    }
+  }
+
+  fun syncGitHubRules() {
+    if (_githubUpdate.value.isSyncingRules) return
+    _githubUpdate.value =
+      _githubUpdate.value.copy(
+        isSyncingRules = true,
+        statusMessage = "GitHub から rules.json を取得中...",
+      )
+    viewModelScope.launch(Dispatchers.IO) {
+      val fetched = GitHubUpdater.fetchRemoteRules(BuildConfig.VERSION_NAME)
+      val payload =
+        fetched.getOrElse { err ->
+          val msg = err.message ?: "ルールの取得に失敗しました"
+          _githubUpdate.value = _githubUpdate.value.copy(isSyncingRules = false, statusMessage = msg)
+          _backupStatusMessage.value = msg
+          return@launch
+        }
+      val summary = repository.mergeRemoteRules(payload)
+      val msg =
+        if (summary.addedSkipKeywords == 0 && summary.addedBlockedKeywords == 0 && summary.addedRules == 0) {
+          "ルールは既に最新です（新規追加なし）"
+        } else {
+          "ルール同期完了: スキップ+${summary.addedSkipKeywords} / 除外+${summary.addedBlockedKeywords} / ルール+${summary.addedRules}"
+        }
+      _githubUpdate.value = _githubUpdate.value.copy(isSyncingRules = false, statusMessage = msg)
+      _backupStatusMessage.value = msg
     }
   }
 

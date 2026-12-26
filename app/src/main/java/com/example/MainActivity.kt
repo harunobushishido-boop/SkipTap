@@ -3,7 +3,9 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -218,10 +222,18 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
                 selected = selected,
                 onClick = { currentTab = tab },
                 icon = {
-                  Icon(
-                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.label,
-                  )
+                  BadgedBox(
+                    badge = {
+                      if (tab == MainTab.APPS && uiState.githubUpdate.updateAvailable) {
+                        Badge()
+                      }
+                    }
+                  ) {
+                    Icon(
+                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                      contentDescription = tab.label,
+                    )
+                  }
                 },
                 label = {
                   Text(
@@ -247,10 +259,18 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
                 selected = selected,
                 onClick = { currentTab = tab },
                 icon = {
-                  Icon(
-                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.label,
-                  )
+                  BadgedBox(
+                    badge = {
+                      if (tab == MainTab.APPS && uiState.githubUpdate.updateAvailable) {
+                        Badge()
+                      }
+                    }
+                  ) {
+                    Icon(
+                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                      contentDescription = tab.label,
+                    )
+                  }
                 },
                 label = {
                   Text(
@@ -373,6 +393,16 @@ fun SkipTapApp(viewModel: MainViewModel = viewModel()) {
               uiState = uiState,
               onFilterModeChange = viewModel::setFilterMode,
               onTogglePackage = viewModel::togglePackageSelection,
+              onCheckGitHubUpdate = { viewModel.checkForGitHubUpdate(silent = false) },
+              onSyncGitHubRules = viewModel::syncGitHubRules,
+              onOpenUrl = { url ->
+                runCatching {
+                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  context.startActivity(intent)
+                }
+              },
               modifier = Modifier.weight(1f),
             )
           }

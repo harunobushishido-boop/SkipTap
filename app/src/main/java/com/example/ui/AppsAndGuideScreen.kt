@@ -17,10 +17,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -28,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -45,15 +54,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.FilterMode
 import com.example.data.InstalledAppInfo
+import com.example.domain.GitHubUpdater
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AppsAndGuideScreen(
   uiState: MainUiState,
   onFilterModeChange: (FilterMode) -> Unit,
   onTogglePackage: (String) -> Unit,
+  onCheckGitHubUpdate: () -> Unit,
+  onSyncGitHubRules: () -> Unit,
+  onOpenUrl: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
@@ -76,6 +90,15 @@ fun AppsAndGuideScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      item {
+        GitHubUpdateCard(
+          updateState = uiState.githubUpdate,
+          onCheckUpdate = onCheckGitHubUpdate,
+          onSyncRules = onSyncGitHubRules,
+          onOpenUrl = onOpenUrl,
+        )
+      }
+
       item {
         Card(
           modifier = Modifier.fillMaxWidth(),
@@ -286,3 +309,150 @@ private fun GuideCard(
     }
   }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GitHubUpdateCard(
+  updateState: GitHubUpdateUiState,
+  onCheckUpdate: () -> Unit,
+  onSyncRules: () -> Unit,
+  onOpenUrl: (String) -> Unit,
+) {
+  val latest = updateState.latestRelease
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border =
+      BorderStroke(
+        1.dp,
+        if (updateState.updateAvailable) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+      ),
+  ) {
+    Column(
+      modifier = Modifier.padding(18.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CloudDownload,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text("GitHub 更新・ルール同期", style = MaterialTheme.typography.titleMedium)
+          Text(
+            text = "${GitHubUpdater.DEFAULT_REPO}（現在 v${BuildConfig.VERSION_NAME}）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      if (latest != null && latest.isNewerThanCurrent) {
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "最新リリース ${latest.tagName}（${latest.title}）が利用可能です",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            if (latest.notes.isNotBlank()) {
+              Text(
+                text = latest.notes,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Button(
+              onClick = { onOpenUrl(latest.apkDownloadUrl ?: latest.releasePageUrl) },
+              modifier = Modifier.testTag("open_github_download_button"),
+            ) {
+              Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (latest.apkDownloadUrl != null) "APKダウンロードを開く" else "リリースページを開く")
+            }
+          }
+        }
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Button(
+          onClick = onCheckUpdate,
+          enabled = !updateState.isCheckingRelease,
+          modifier = Modifier.testTag("check_github_update_button"),
+        ) {
+          if (updateState.isCheckingRelease) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(16.dp),
+              strokeWidth = 2.dp,
+              color = MaterialTheme.colorScheme.onPrimary,
+            )
+          } else {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+          }
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("更新を確認")
+        }
+
+        OutlinedButton(
+          onClick = onSyncRules,
+          enabled = !updateState.isSyncingRules,
+          modifier = Modifier.testTag("sync_github_rules_button"),
+        ) {
+          if (updateState.isSyncingRules) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+          } else {
+            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+          }
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("ルール取得")
+        }
+
+        OutlinedButton(
+          onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) },
+          modifier = Modifier.testTag("open_github_releases_button"),
+        ) {
+          Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Releases")
+        }
+      }
+
+      if (!updateState.statusMessage.isNullOrBlank()) {
+        Text(
+          text = updateState.statusMessage,
+          style = MaterialTheme.typography.bodySmall,
+          color =
+            if (updateState.updateAvailable) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      Text(
+        text = "※ APKの直接インストールは行わず、ブラウザでダウンロードページを開きます。スキップ/除外語句やルールはリポジトリの main/rules.json から再インストールなしで反映できます。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+

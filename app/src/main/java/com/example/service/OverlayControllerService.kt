@@ -398,6 +398,7 @@ class OverlayControllerService : Service() {
         val totalProtected = stats.skipTapCount + stats.fakeCloseBlockedCount + stats.redirectReturnedCount
         updatePillVisual(
           isActive = settings.isDetectionEnabled,
+          isConnected = runtime.isAccessibilityConnected,
           isBurst = runtime.isCountdownBurstActive,
           totalCount = totalProtected,
         )
@@ -405,7 +406,12 @@ class OverlayControllerService : Service() {
     }
   }
 
-  private fun updatePillVisual(isActive: Boolean, isBurst: Boolean, totalCount: Int) {
+  private fun updatePillVisual(
+    isActive: Boolean,
+    isConnected: Boolean,
+    isBurst: Boolean,
+    totalCount: Int,
+  ) {
     val dotDrawable = statusDotView?.background as? GradientDrawable
     val pillRow = (floatingView as? LinearLayout)?.getChildAt(0)
     val bgDrawable = pillRow?.background as? GradientDrawable
@@ -413,6 +419,11 @@ class OverlayControllerService : Service() {
     val suffix = if (totalCount > 0) " • $totalCount" else ""
 
     when {
+      isActive && !isConnected -> {
+        dotDrawable?.setColor(Color.parseColor("#EF4444"))
+        bgDrawable?.setStroke((1.5f * density).toInt(), Color.parseColor("#80EF4444"))
+        statusLabelView?.text = "未接続$suffix"
+      }
       isActive && isBurst -> {
         dotDrawable?.setColor(Color.parseColor("#38BDF8"))
         bgDrawable?.setStroke((1.5f * density).toInt(), Color.parseColor("#A038BDF8"))

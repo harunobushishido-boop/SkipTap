@@ -2796,13 +2796,33 @@ class AdButtonDetectorTest {
     assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, eval.bestCandidate?.kind)
     assertEquals(1, eval.bestCandidate?.clickableNodeId)
 
-    // Same unlabeled corner ViewGroup on Trima home screen (歩数/マイページ visible) must NOT be tapped
-    val onHomeScreen =
+    // Even when home-tab labels ("マイページ") remain visible beneath the share-result modal overlay, × must still be tapped
+    val overlayOverHome =
       realDeviceModal +
         (8 to node(id = 8, className = "android.widget.TextView", text = "マイページ", bounds = NodeRect(580, 1500, 700, 1600), isClickable = true))
+    val evalOverlay =
+      AdButtonDetector.evaluate(
+        nodes = overlayOverHome,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalOverlay.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalOverlay.bestCandidate?.kind)
+    assertEquals(1, evalOverlay.bestCandidate?.clickableNodeId)
+
+    // Without the share-result modal, the same unlabeled corner ViewGroup on Trima home screen must NOT be tapped
+    val homeWithoutModal =
+      mapOf(
+        1 to realDeviceModal[1]!!,
+        2 to realDeviceModal[2]!!,
+        8 to node(id = 8, className = "android.widget.TextView", text = "マイページ", bounds = NodeRect(580, 1500, 700, 1600), isClickable = true),
+      )
     assertNull(
       AdButtonDetector.evaluate(
-        nodes = onHomeScreen,
+        nodes = homeWithoutModal,
         screenWidth = w,
         screenHeight = h,
         density = 2.0f,
@@ -2810,6 +2830,109 @@ class AdButtonDetectorTest {
         activePackage = "jp.co.incrementp.milemobile",
       ).bestCandidate
     )
+  }
+
+  @Test
+  fun largerAdCloseButtonsAndLargerTrimaModalCloseAreTapped() {
+    val w = 720
+    val h = 1640
+
+    // Slightly larger regular ad corner × (140x140dp at density=2.0 -> 280x280px)
+    val largeAdClose =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.ImageButton",
+            text = "×",
+            bounds = NodeRect(430, 80, 710, 360),
+            isClickable = true,
+          )
+      )
+    val evalLarge =
+      AdButtonDetector.evaluate(
+        nodes = largeAdClose,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNotNull(evalLarge.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalLarge.bestCandidate?.kind)
+    assertEquals(1, evalLarge.bestCandidate?.clickableNodeId)
+
+    // Compact close_container resource ID without text label
+    val compactCloseContainer =
+      mapOf(
+        1 to
+          node(
+            id = 1,
+            className = "android.widget.FrameLayout",
+            viewId = "com.example.ad:id/close_container",
+            bounds = NodeRect(540, 90, 700, 230),
+            isClickable = true,
+          )
+      )
+    val evalContainer =
+      AdButtonDetector.evaluate(
+        nodes = compactCloseContainer,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        inAdContextHint = true,
+      )
+    assertNotNull(evalContainer.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalContainer.bestCandidate?.kind)
+    assertEquals(1, evalContainer.bestCandidate?.clickableNodeId)
+
+    // Larger blank × button (90x90dp -> 180x180px) on Trima share-result modal (bottom-center position)
+    val largerModalClose =
+      mapOf(
+        1 to node(id = 1, className = "android.widget.TextView", text = "友達にシェアする", bounds = NodeRect(140, 1020, 580, 1120)),
+        2 to node(id = 2, className = "android.view.ViewGroup", bounds = NodeRect(270, 1220, 450, 1400), isClickable = true),
+      )
+    val evalModalLarge =
+      AdButtonDetector.evaluate(
+        nodes = largerModalClose,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalModalLarge.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalModalLarge.bestCandidate?.kind)
+    assertEquals(2, evalModalLarge.bestCandidate?.clickableNodeId)
+  }
+
+  @Test
+  fun metaAdOneOfTwoIconOnlyCircleSkipIsTappedWhileCtaAndMuteAreIgnored() {
+    val w = 720
+    val h = 1640
+    val nodes =
+      mapOf(
+        1 to node(id = 1, className = "android.widget.TextView", text = "Ad 1 of 2", bounds = NodeRect(70, 1510, 200, 1545)),
+        2 to node(id = 2, className = "android.widget.TextView", text = "Ads served by Meta", bounds = NodeRect(70, 1565, 255, 1600)),
+        3 to node(id = 3, className = "android.widget.Button", text = "詳しくはこちら", bounds = NodeRect(72, 1345, 648, 1450), isClickable = true),
+        4 to node(id = 4, className = "android.widget.ImageView", desc = "Mute", bounds = NodeRect(36, 178, 100, 242), isClickable = true),
+        5 to node(id = 5, className = "android.widget.ImageView", bounds = NodeRect(622, 178, 686, 242), isClickable = true),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertTrue(eval.adContextDetected)
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.SKIP_BUTTON, eval.bestCandidate?.kind)
+    assertEquals(5, eval.bestCandidate?.clickableNodeId)
   }
 
   private fun node(

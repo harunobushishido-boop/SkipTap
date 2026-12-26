@@ -417,6 +417,58 @@ class SettingsRepository private constructor(private val context: Context) {
     )
   }
 
+  suspend fun mergeRemoteRules(
+    payload: com.example.domain.RemoteRulesPayload,
+  ): com.example.domain.RemoteRulesSyncSummary {
+    var addedSkip = 0
+    var addedBlocked = 0
+    var addedRules = 0
+    context.dataStore.edit { prefs ->
+      val currentSkip = (prefs[Keys.CUSTOM_SKIP_KEYWORDS] ?: emptySet()).toMutableSet()
+      for (kw in payload.skipKeywords) {
+        val trimmed = kw.trim()
+        if (trimmed.isNotEmpty() && currentSkip.add(trimmed)) {
+          addedSkip++
+        }
+      }
+      prefs[Keys.CUSTOM_SKIP_KEYWORDS] = currentSkip
+
+      val currentBlocked = (prefs[Keys.CUSTOM_BLOCKED_KEYWORDS] ?: emptySet()).toMutableSet()
+      for (kw in payload.blockedKeywords) {
+        val trimmed = kw.trim()
+        if (trimmed.isNotEmpty() && currentBlocked.add(trimmed)) {
+          addedBlocked++
+        }
+      }
+      prefs[Keys.CUSTOM_BLOCKED_KEYWORDS] = currentBlocked
+
+      val currentRules = CustomBlockRuleCodec.decodeRules(prefs[Keys.CUSTOM_BLOCK_RULES]).toMutableList()
+      for (incoming in payload.customBlockRules) {
+        val exists =
+          currentRules.any {
+            it.pattern.equals(incoming.pattern, ignoreCase = true) &&
+              it.category == incoming.category &&
+              it.matchField == incoming.matchField
+          }
+        if (!exists) {
+          currentRules.add(0, incoming)
+          addedRules++
+        }
+      }
+      prefs[Keys.CUSTOM_BLOCK_RULES] = CustomBlockRuleCodec.encodeRules(currentRules.take(100))
+    }
+    recordEvent(
+      LogEventType.INFO,
+      context.packageName,
+      "GitHubルール同期: スキップ+$addedSkip / 除外+$addedBlocked / ルール+$addedRules",
+    )
+    return com.example.domain.RemoteRulesSyncSummary(
+      addedSkipKeywords = addedSkip,
+      addedBlockedKeywords = addedBlocked,
+      addedRules = addedRules,
+    )
+  }
+
   fun setCloseButtonMode(mode: CloseButtonMode) {
     scope.launch {
       context.dataStore.edit {

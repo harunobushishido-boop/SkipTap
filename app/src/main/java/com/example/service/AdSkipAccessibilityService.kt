@@ -158,6 +158,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
       )
     }
     repository.recordEvent(LogEventType.INFO, packageName, "SkipTap サービスが有効になりました")
+    Log.d(TAG, "Service connected enabled=$initialEnabled filter=${repository.settings.value.filterMode}")
     observeSettingsChanges()
     startPeriodicScanner()
     observeManualBackRequests()
@@ -312,10 +313,12 @@ class AdSkipAccessibilityService : AccessibilityService() {
         )
       }
     }
+    Log.d(TAG, "Service unbound")
     return false
   }
 
   override fun onDestroy() {
+    Log.d(TAG, "Service destroyed")
     scanLoopJob?.cancel()
     pendingTapJob?.cancel()
     manualBackJob?.cancel()
@@ -777,7 +780,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             continue
           }
           matchedSomething = true
-          if (AdButtonDetector.isTrimaPackage(activePkg)) {
+          if (AdButtonDetector.isTrimaPackage(activePkg) || evaluation.adContextDetected) {
             if (candidate.kind == CandidateKind.TRIMA_ACTION) {
               Log.d(
                 TAG,
@@ -786,7 +789,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
             } else {
               Log.d(
                 TAG,
-                "Ad MATCHED kind=${candidate.kind} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId} gesture=${candidate.useGestureTap}",
+                "Ad MATCHED pkg=$activePkg kind=${candidate.kind} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId} gesture=${candidate.useGestureTap}",
               )
             }
           }
@@ -797,8 +800,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
           )
           break
         } else if (
-          AdButtonDetector.isTrimaPackage(activePkg) &&
-            settings.trimaAutoPlayEnabled &&
+          ((AdButtonDetector.isTrimaPackage(activePkg) && settings.trimaAutoPlayEnabled) ||
+            evaluation.adContextDetected) &&
             now - lastTrimaDiagLogMs >= 5_000L
         ) {
           val clues =
@@ -830,6 +833,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
                     lower.contains("ad 1") ||
                     lower.contains("ad 2") ||
                     lower.contains("ad 3") ||
+                    raw.contains("詳しくはこちら") ||
                     raw.contains("詳細を表示"))
               }
               .take(10)
@@ -843,7 +847,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
               TAG,
               "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} watch=${settings.trimaAutoWatchCapsule} collect=${settings.trimaAutoCollectMileage} retry=${settings.trimaAutoRetry} clues=${clues.joinToString(" ")}",
             )
-            val topMaxY = (metrics.heightPixels * 0.24f).toInt()
+            val topMaxY = (metrics.heightPixels * 0.26f).toInt()
             val topMinX = (metrics.widthPixels * 0.45f).toInt()
             val topCornerNodes =
               snapshot.values
@@ -851,10 +855,13 @@ class AdSkipAccessibilityService : AccessibilityService() {
                 .filter { n ->
                   if (!n.isVisibleToUser || n.bounds.height <= 4 || n.bounds.width <= 4) return@filter false
                   val lower = "${n.text} ${n.contentDescription} ${n.viewIdResourceName}".lowercase()
+                  val clsLower = n.className.lowercase()
                   lower.contains("skip") ||
                     (n.bounds.centerY <= topMaxY &&
                       n.bounds.centerX >= topMinX &&
                       (n.isClickable ||
+                        clsLower.contains("image") ||
+                        clsLower.contains("button") ||
                         n.text.isNotBlank() ||
                         n.contentDescription.isNotBlank() ||
                         n.viewIdResourceName.isNotBlank()))
