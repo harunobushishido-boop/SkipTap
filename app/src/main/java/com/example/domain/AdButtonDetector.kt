@@ -1928,25 +1928,19 @@ object AdButtonDetector {
         .filter { it.bounds.bottom <= anchor.bounds.top && anchor.bounds.top - it.bounds.bottom <= (screenHeight * 0.25f).toInt() }
         .maxByOrNull { it.bounds.bottom }
 
-    val maxGapPx = (screenHeight * 0.12f).toInt()
     val excludedIdKeywords =
       listOf("banner", "carousel", "challenge", "ad_", "adview", "help", "faq", "info", "question", "close", "cancel", "share", "setting", "shop")
 
-    var best: UiNodeSnapshot? = null
-    var bestGap = Int.MAX_VALUE
-    for (n in nodes.values) {
-      if (!n.isVisibleToUser || !n.isEnabled || !n.isClickable || n.isEditable) continue
+    fun isEligibleRewardButton(n: UiNodeSnapshot, allowTaller: Boolean): Boolean {
+      if (!n.isVisibleToUser || !n.isEnabled || !n.isClickable || n.isEditable) return false
       val wRatio = n.bounds.width.toFloat() / screenWidth
       val hRatio = n.bounds.height.toFloat() / screenHeight
       val cxRatio = n.bounds.centerX.toFloat() / screenWidth
-      if (wRatio < 0.55f || hRatio !in 0.035f..0.14f || cxRatio !in 0.35f..0.65f) continue
-      if (n.bounds.bottom > anchor.bounds.top + 12) continue
-      val gapAboveAnchor = anchor.bounds.top - n.bounds.bottom
-      if (gapAboveAnchor > maxGapPx) continue
-      if (orAbove != null && n.bounds.top < orAbove.bounds.bottom - 12) continue
+      val maxHRatio = if (allowTaller) 0.18f else 0.14f
+      if (wRatio < 0.55f || hRatio !in 0.035f..maxHRatio || cxRatio !in 0.35f..0.65f) return false
 
       val lowerId = n.viewIdResourceName.lowercase()
-      if (excludedIdKeywords.any { lowerId.contains(it) }) continue
+      if (excludedIdKeywords.any { lowerId.contains(it) }) return false
       val subtreeLower = collectSubtreeText(n, nodes).lowercase()
       if (
         subtreeLower.contains("?") ||
@@ -1957,9 +1951,52 @@ object AdButtonDetector {
           subtreeLower.contains("しない") ||
           ctaDangerKeywords.any { subtreeLower.contains(it) }
       ) {
-        continue
+        return false
       }
-      if (matchCustomBlockRuleOnNode(n, n, nodes, settings.customBlockRules) != null) continue
+      if (matchCustomBlockRuleOnNode(n, n, nodes, settings.customBlockRules) != null) return false
+      return true
+    }
+
+    // When "または" is shown above "あとN回獲得できます", the button BELOW "または" is the small 15-mile option,
+    // while the button directly ABOVE "または" is the 60+ video reward option.
+    if (orAbove != null) {
+      val maxGapAboveOr = (screenHeight * 0.10f).toInt()
+      var bestTop: UiNodeSnapshot? = null
+      var bestTopGap = Int.MAX_VALUE
+      for (n in nodes.values) {
+        if (!isEligibleRewardButton(n, allowTaller = true)) continue
+        if (n.bounds.centerY < (screenHeight * 0.35f).toInt()) continue
+        if (n.bounds.bottom > orAbove.bounds.top + 12) continue
+        val gapAboveOr = orAbove.bounds.top - n.bounds.bottom
+        if (gapAboveOr > maxGapAboveOr) continue
+        val normalizedGap = gapAboveOr.coerceAtLeast(0)
+        if (normalizedGap < bestTopGap) {
+          bestTopGap = normalizedGap
+          bestTop = n
+        }
+      }
+      val topTarget = bestTop ?: return null
+      return TapCandidate(
+        nodeId = topTarget.id,
+        clickableNodeId = topTarget.id,
+        kind = CandidateKind.TRIMA_ACTION,
+        label = "動画で60+獲得ボタン (あと${remainingCount}回)",
+        bounds = topTarget.bounds,
+        score = 510,
+        useGestureTap = true,
+        actionTag = "watch_capsule",
+      )
+    }
+
+    // Single-button layout without "または": pick the wide button directly above "あとN回獲得できます".
+    val maxGapPx = (screenHeight * 0.12f).toInt()
+    var best: UiNodeSnapshot? = null
+    var bestGap = Int.MAX_VALUE
+    for (n in nodes.values) {
+      if (!isEligibleRewardButton(n, allowTaller = false)) continue
+      if (n.bounds.bottom > anchor.bounds.top + 12) continue
+      val gapAboveAnchor = anchor.bounds.top - n.bounds.bottom
+      if (gapAboveAnchor > maxGapPx) continue
 
       val normalizedGap = gapAboveAnchor.coerceAtLeast(0)
       if (normalizedGap < bestGap) {

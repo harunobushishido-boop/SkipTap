@@ -2488,6 +2488,14 @@ class AdButtonDetectorTest {
     val h = 1640
     val realDeviceNodes =
       mapOf(
+        10 to
+          node(
+            id = 10,
+            className = "android.view.ViewGroup",
+            text = "",
+            bounds = NodeRect(60, 779, 660, 883),
+            isClickable = true,
+          ),
         1 to
           node(
             id = 1,
@@ -2543,7 +2551,20 @@ class AdButtonDetectorTest {
     assertNotNull(eval.bestCandidate)
     assertEquals(CandidateKind.TRIMA_ACTION, eval.bestCandidate?.kind)
     assertEquals("watch_capsule", eval.bestCandidate?.actionTag)
-    assertEquals(2, eval.bestCandidate?.clickableNodeId)
+    // Must tap the TOP button above または (60+), NOT the bottom 15-mile button (node 2)
+    assertEquals(10, eval.bestCandidate?.clickableNodeId)
+
+    // If only the bottom 15-mile button is present under "または", must NOT fall back to tapping it
+    val evalNoTop =
+      AdButtonDetector.evaluate(
+        nodes = realDeviceNodes - 10,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalNoTop.bestCandidate)
 
     // Incomplete screen ("たくさん歩いてマイルを獲得しよう！") must NOT tap anything
     val incompleteNodes =
