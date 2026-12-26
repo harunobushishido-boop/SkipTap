@@ -2611,6 +2611,163 @@ class AdButtonDetectorTest {
     assertNull(evalZero.bestCandidate)
   }
 
+  @Test
+  fun metaAudienceNetworkSkipButtonVariantsAndCompactContainerMatch() {
+    val w = 720
+    val h = 1640
+    val baseAdNodes =
+      mapOf(
+        1 to node(id = 1, className = "android.widget.TextView", text = "Ad 2 of 2", bounds = NodeRect(70, 1510, 200, 1545)),
+        2 to node(id = 2, className = "android.widget.TextView", text = "Ads served by Meta", bounds = NodeRect(75, 1560, 260, 1595)),
+        3 to node(id = 3, className = "android.widget.Button", text = "詳細を表示", bounds = NodeRect(70, 1340, 650, 1440), isClickable = true),
+        4 to node(id = 4, className = "android.widget.TextView", text = "3 / 3", bounds = NodeRect(610, 190, 670, 215)),
+      )
+
+    val labels = listOf("Skip ⏭\uFE0E", "Skip ▶\uFE0E|", "Skip ▸ |", "Skip button", "Skip this ad", "Skip\u00A0ad ▶|")
+    for (label in labels) {
+      val nodes =
+        baseAdNodes +
+          (10 to node(id = 10, className = "android.widget.TextView", text = label, bounds = NodeRect(555, 115, 688, 185), isClickable = true))
+      val eval =
+        AdButtonDetector.evaluate(
+          nodes = nodes,
+          screenWidth = w,
+          screenHeight = h,
+          density = 2.0f,
+          settings = AppSettings(),
+          activePackage = "jp.co.incrementp.milemobile",
+        )
+      assertNotNull("Expected match for '$label'", eval.bestCandidate)
+      assertEquals("Expected SKIP_BUTTON for '$label'", CandidateKind.SKIP_BUTTON, eval.bestCandidate?.kind)
+      assertEquals(10, eval.bestCandidate?.clickableNodeId)
+    }
+
+    // Compact top-right skip_container without text should match, while full-width container must NOT
+    val compactContainer =
+      baseAdNodes +
+        (11 to
+          node(
+            id = 11,
+            className = "android.widget.FrameLayout",
+            viewId = "jp.co.incrementp.milemobile:id/skip_container",
+            bounds = NodeRect(555, 115, 688, 185),
+            isClickable = true,
+          ))
+    val evalCompact =
+      AdButtonDetector.evaluate(
+        nodes = compactContainer,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(evalCompact.bestCandidate)
+    assertEquals(CandidateKind.SKIP_BUTTON, evalCompact.bestCandidate?.kind)
+    assertEquals(11, evalCompact.bestCandidate?.clickableNodeId)
+
+    val giantContainer =
+      baseAdNodes +
+        (12 to
+          node(
+            id = 12,
+            className = "android.widget.FrameLayout",
+            viewId = "jp.co.incrementp.milemobile:id/skip_container",
+            bounds = NodeRect(0, 0, 720, 400),
+            isClickable = true,
+          ))
+    val evalGiant =
+      AdButtonDetector.evaluate(
+        nodes = giantContainer,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNull(evalGiant.bestCandidate)
+
+    // "Don't skip" must remain rejected
+    val dontSkip =
+      baseAdNodes +
+        (13 to node(id = 13, className = "android.widget.Button", text = "Don't skip", bounds = NodeRect(520, 115, 688, 185), isClickable = true))
+    assertNull(
+      AdButtonDetector.evaluate(
+        nodes = dontSkip,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      ).bestCandidate
+    )
+  }
+
+  @Test
+  fun trimaPostCardResultModalWithBareRewardNumberStillTapsCloseButton() {
+    val w = 720
+    val h = 1640
+
+    // Modal after drawing a trump card shows bare reward digits ("20", "100") plus "獲得！" / "友達にシェア"
+    val modalWithTopRightClose =
+      mapOf(
+        1 to node(id = 1, className = "android.widget.TextView", text = "100", bounds = NodeRect(260, 620, 460, 720)),
+        2 to node(id = 2, className = "android.widget.TextView", text = "獲得！", bounds = NodeRect(280, 500, 440, 560)),
+        3 to node(id = 3, className = "android.widget.Button", text = "友達にシェア", bounds = NodeRect(140, 960, 580, 1060), isClickable = true),
+        4 to node(id = 4, className = "android.widget.ImageButton", text = "×", bounds = NodeRect(580, 620, 650, 690), isClickable = true),
+      )
+    val evalTopRight =
+      AdButtonDetector.evaluate(
+        nodes = modalWithTopRightClose,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertFalse(evalTopRight.countdownDetected)
+    assertNotNull(evalTopRight.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalTopRight.bestCandidate?.kind)
+    assertEquals(4, evalTopRight.bestCandidate?.clickableNodeId)
+
+    // Bottom-center circular × sitting just below the modal card (y ≈ 68%) must also be tapped
+    val modalWithBottomCenterClose =
+      modalWithTopRightClose - 4 +
+        (5 to node(id = 5, className = "android.widget.ImageButton", desc = "×", bounds = NodeRect(320, 1090, 400, 1170), isClickable = true))
+    val evalBottomCenter =
+      AdButtonDetector.evaluate(
+        nodes = modalWithBottomCenterClose,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertFalse(evalBottomCenter.countdownDetected)
+    assertNotNull(evalBottomCenter.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, evalBottomCenter.bestCandidate?.kind)
+    assertEquals(5, evalBottomCenter.bestCandidate?.clickableNodeId)
+
+    // Video ad with bare countdown digit "5" must STILL trigger countdownDetected and suppress ×
+    val videoAdBareCountdown =
+      mapOf(
+        1 to node(id = 1, className = "android.widget.VideoView", bounds = NodeRect(0, 0, w, h)),
+        2 to node(id = 2, className = "android.widget.TextView", text = "5", bounds = NodeRect(640, 80, 690, 130)),
+        3 to node(id = 3, className = "android.widget.ImageButton", text = "×", bounds = NodeRect(40, 80, 110, 150), isClickable = true),
+      )
+    val evalVideo =
+      AdButtonDetector.evaluate(
+        nodes = videoAdBareCountdown,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertTrue(evalVideo.countdownDetected)
+    assertNull(evalVideo.bestCandidate)
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",

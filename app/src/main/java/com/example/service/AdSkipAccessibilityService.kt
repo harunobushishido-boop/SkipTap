@@ -752,6 +752,10 @@ class AdSkipAccessibilityService : AccessibilityService() {
             lastBlockedSignature = signature
             lastBlockedLoggedMs = now
             loggedNewBlock = true
+            Log.d(
+              TAG,
+              "Ad BLOCKED pkg=$activePkg label='${blocked.label}' reason='${blocked.reason}' bounds=${blocked.bounds.left},${blocked.bounds.top}-${blocked.bounds.right},${blocked.bounds.bottom}",
+            )
             repository.recordEvent(
               LogEventType.BLOCKED_FAKE_CLOSE,
               activePkg,
@@ -773,11 +777,18 @@ class AdSkipAccessibilityService : AccessibilityService() {
             continue
           }
           matchedSomething = true
-          if (AdButtonDetector.isTrimaPackage(activePkg) && candidate.kind == CandidateKind.TRIMA_ACTION) {
-            Log.d(
-              TAG,
-              "Trima MATCHED tag=${candidate.actionTag} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId}",
-            )
+          if (AdButtonDetector.isTrimaPackage(activePkg)) {
+            if (candidate.kind == CandidateKind.TRIMA_ACTION) {
+              Log.d(
+                TAG,
+                "Trima MATCHED tag=${candidate.actionTag} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId}",
+              )
+            } else {
+              Log.d(
+                TAG,
+                "Ad MATCHED kind=${candidate.kind} score=${candidate.score} label='${candidate.label}' bounds=${candidate.bounds.left},${candidate.bounds.top}-${candidate.bounds.right},${candidate.bounds.bottom} clickable=${candidate.clickableNodeId} gesture=${candidate.useGestureTap}",
+              )
+            }
           }
           scheduleDelayedNodeTap(
             activePkg = activePkg,
@@ -796,6 +807,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
               .filter { n ->
                 if (!n.isVisibleToUser || n.bounds.height <= 4 || n.bounds.width <= 4) return@filter false
                 val raw = "${n.text} ${n.contentDescription}".trim()
+                val lower = raw.lowercase()
                 raw.isNotEmpty() &&
                   (raw.contains("60") ||
                     raw.contains("動画") ||
@@ -805,19 +817,60 @@ class AdSkipAccessibilityService : AccessibilityService() {
                     raw.contains("獲得") ||
                     raw.contains("タンク") ||
                     raw.contains("?") ||
-                    raw.contains("？"))
+                    raw.contains("？") ||
+                    raw.contains("閉じる") ||
+                    raw.contains("×") ||
+                    raw.contains("シェア") ||
+                    raw.contains("トランプ") ||
+                    raw.contains("当たり") ||
+                    raw.contains("ハズレ") ||
+                    raw.contains("倍") ||
+                    lower.contains("skip") ||
+                    lower.contains("meta") ||
+                    lower.contains("ad 1") ||
+                    lower.contains("ad 2") ||
+                    lower.contains("ad 3") ||
+                    raw.contains("詳細を表示"))
               }
               .take(10)
               .map { n ->
                 "['${n.text}'/'${n.contentDescription}' c=${n.isClickable} e=${n.isEnabled} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}]"
               }
               .toList()
-          if (clues.isNotEmpty()) {
+          if (clues.isNotEmpty() || evaluation.adContextDetected) {
             lastTrimaDiagLogMs = now
             Log.d(
               TAG,
               "Trima unmatched pkg=$activePkg screen=${metrics.widthPixels}x${metrics.heightPixels} nodes=${snapshot.size} adCtx=${evaluation.adContextDetected} cd=${evaluation.countdownDetected} watch=${settings.trimaAutoWatchCapsule} collect=${settings.trimaAutoCollectMileage} retry=${settings.trimaAutoRetry} clues=${clues.joinToString(" ")}",
             )
+            val topMaxY = (metrics.heightPixels * 0.24f).toInt()
+            val topMinX = (metrics.widthPixels * 0.45f).toInt()
+            val topCornerNodes =
+              snapshot.values
+                .asSequence()
+                .filter { n ->
+                  if (!n.isVisibleToUser || n.bounds.height <= 4 || n.bounds.width <= 4) return@filter false
+                  val lower = "${n.text} ${n.contentDescription} ${n.viewIdResourceName}".lowercase()
+                  lower.contains("skip") ||
+                    (n.bounds.centerY <= topMaxY &&
+                      n.bounds.centerX >= topMinX &&
+                      (n.isClickable ||
+                        n.text.isNotBlank() ||
+                        n.contentDescription.isNotBlank() ||
+                        n.viewIdResourceName.isNotBlank()))
+                }
+                .take(16)
+                .map { n ->
+                  val cls = n.className.substringAfterLast('.')
+                  val vid = n.viewIdResourceName.substringAfterLast('/')
+                  val txt = n.text.replace("\n", " ").take(20)
+                  val dsc = n.contentDescription.replace("\n", " ").take(20)
+                  "{$cls id=$vid '$txt'/'$dsc' c=${n.isClickable} e=${n.isEnabled} ${n.bounds.left},${n.bounds.top}-${n.bounds.right},${n.bounds.bottom}}"
+                }
+                .toList()
+            if (topCornerNodes.isNotEmpty()) {
+              Log.d(TAG, "Trima topCorner: ${topCornerNodes.joinToString(" ")}")
+            }
             val yMin = (metrics.heightPixels * 0.42f).toInt()
             val yMax = (metrics.heightPixels * 0.88f).toInt()
             val lowerNodes =

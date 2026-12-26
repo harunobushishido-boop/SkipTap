@@ -91,6 +91,12 @@ object AdButtonDetector {
       "skip ad",
       "skip ads",
       "skip video",
+      "skip this ad",
+      "skip button",
+      "skip to next",
+      "skip to end",
+      "skipad",
+      "skip_ad",
       "スキップ",
       "スキップする",
       "今すぐスキップ",
@@ -131,7 +137,9 @@ object AdButtonDetector {
     )
 
   private val skipWithArrowRegex =
-    Regex("""^(?:[>›»＞≫→➔➜➞➡➤▶▸►]+\s*)?skip(?:\s*[>›»＞≫→➔➜➞➡➤▶▸►|]+)?$""")
+    Regex(
+      """^(?:[>›»＞≫→➔➜➞➡➤▶▸►❯❱⟩⇥⏭⏩|]+\s*)?skip(?:\s+(?:ad|ads|video|this\s+ad|button))?(?:\s*[>›»＞≫→➔➜➞➡➤▶▸►❯❱⟩⇥⏭⏩|]+)*$"""
+    )
 
   private val cornerArrowDescKeywords =
     listOf(
@@ -192,9 +200,14 @@ object AdButtonDetector {
       "mbridge_video_common_skip",
       "pangle_skip",
       "unity_ads_skip",
+      "fb_skip",
+      "fan_skip",
+      "meta_skip",
       "skip_ad_btn",
       "btn_skip_ad",
       "skip_button",
+      "skip_control",
+      "skip_view",
       "btn_skip",
       "skip_icon",
       "ic_skip",
@@ -206,6 +219,7 @@ object AdButtonDetector {
       "video_skip",
       "skip_ad",
       "skip_text",
+      "skip_container",
     )
 
   private val closeSymbols =
@@ -393,8 +407,10 @@ object AdButtonDetector {
       Regex("""残り\s*[1-9]\d*(?:\s*(?:秒|s\b|sec)|\s*$)""", RegexOption.IGNORE_CASE),
       Regex("""skip\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
       Regex("""reward\s+in\s+[1-9]\d*""", RegexOption.IGNORE_CASE),
-      Regex("""^[1-9]\d*\s*[s秒]?$""", RegexOption.IGNORE_CASE),
+      Regex("""^[1-9]\d*\s*[s秒]$""", RegexOption.IGNORE_CASE),
     )
+
+  private val bareNumberCountdownRegex = Regex("""^[1-9]\d*$""")
 
   // Unambiguous CTA / store-redirect words (avoid generic layout names like "open", "store", "sponsored")
   private val ctaDangerKeywords =
@@ -1035,6 +1051,25 @@ object AdButtonDetector {
       adContextDetected = true
     }
 
+    val trimaResultModalContext =
+      !hasVideoOrWebViewSurface &&
+        nodes.values.any { n ->
+          if (!n.isVisibleToUser) return@any false
+          val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
+          norm.contains("獲得！") ||
+            norm.contains("獲得!") ||
+            norm.contains("獲得しました") ||
+            norm.contains("友達にシェア") ||
+            norm.contains("結果をシェア") ||
+            norm.contains("xでシェア") ||
+            norm.contains("倍になった")
+        }
+
+    // Bare digits (e.g. "20", "60", "100" earned miles or tank badges on Trima screens)
+    // must NOT be mistaken for an ad countdown timer unless a video/WebView ad is active or we are outside Trima.
+    val allowBareNumberCountdown =
+      hasVideoOrWebViewSurface || (!isTrimaPackage(activePackage) && !trimaResultModalContext)
+
     for (node in nodes.values) {
       if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) continue
       if (node.bounds.width <= 4 || node.bounds.height <= 4) continue
@@ -1066,7 +1101,10 @@ object AdButtonDetector {
       }
 
       if (normalizedBlocked.any { combinedLower.contains(it) }) continue
-      if (isCountdownText(lowerText) || isCountdownText(lowerDesc)) {
+      if (
+        isCountdownText(lowerText, allowBareNumberCountdown) ||
+          isCountdownText(lowerDesc, allowBareNumberCountdown)
+      ) {
         adContextDetected = true
         countdownDetected = true
         continue
@@ -1097,8 +1135,8 @@ object AdButtonDetector {
         val parentSubtree = clickableTarget?.let { collectSubtreeText(it, nodes).lowercase() }.orEmpty()
 
         if (
-          isCountdownText(nodeSubtree) ||
-            isCountdownText(parentSubtree) ||
+          isCountdownText(nodeSubtree, allowBareNumberCountdown) ||
+            isCountdownText(parentSubtree, allowBareNumberCountdown) ||
             nodeSubtree.contains("秒後") ||
             nodeSubtree.contains("残り") ||
             parentSubtree.contains("秒後") ||
@@ -1137,14 +1175,18 @@ object AdButtonDetector {
           continue
         }
 
-        // Blank-label resource-ID matches must not be large layout wrappers or non-edge elements
+        // Blank-label resource-ID matches must be compact and near an edge (never giant wrappers)
         if (!isTextSkipMatch && !isArrowSkipInCorner && isResIdSkipMatch) {
+          val wRatio = tapBounds.width.toFloat() / screenWidth
+          val hRatio = tapBounds.height.toFloat() / screenHeight
+          val isCompactCornerWrapper = wRatio <= 0.35f && hRatio <= 0.12f
           val isWrapperId =
-            lowerResId.contains("container") ||
-              lowerResId.contains("layout") ||
-              lowerResId.contains("wrapper") ||
-              lowerResId.contains("overlay") ||
-              lowerResId.contains("root")
+            lowerResId.contains("overlay") ||
+              lowerResId.contains("root") ||
+              ((lowerResId.contains("container") ||
+                lowerResId.contains("layout") ||
+                lowerResId.contains("wrapper")) &&
+                !isCompactCornerWrapper)
           if (isWrapperId || !isNearEdge(tapBounds, screenWidth, screenHeight)) {
             continue
           }
@@ -1246,6 +1288,7 @@ object AdButtonDetector {
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             density = density,
+            allowModalCloseZone = trimaResultModalContext,
           )
 
         if (fakeReason != null) {
@@ -1307,13 +1350,6 @@ object AdButtonDetector {
         )
       }
     }
-
-    val trimaResultModalContext =
-      nodes.values.any { n ->
-        n.isVisibleToUser &&
-          ("${n.text} ${n.contentDescription}".contains("獲得！") ||
-            "${n.text} ${n.contentDescription}".contains("友達にシェア"))
-      }
 
     // Only allow unlabeled top-right corner close on Trima's own reward result popup ("計 20 獲得！"),
     // NEVER during video ads where corner overlays (mute / ⓘ / ad click layers) trigger redirects!
@@ -2084,8 +2120,14 @@ object AdButtonDetector {
 
   private fun matchesSkipKeyword(value: String, customSkips: List<String>): Boolean {
     if (value.isBlank()) return false
-    val cleaned = value.trim().lowercase()
-    if (cleaned.length > 26) return false
+    val cleaned =
+      value
+        .replace('\u00A0', ' ')
+        .replace(Regex("""[\u200B-\u200D\uFE0E\uFE0F\uFEFF]"""), "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .lowercase()
+    if (cleaned.isEmpty() || cleaned.length > 28) return false
     if (
       cleaned.contains("don't skip") ||
         cleaned.contains("do not skip") ||
@@ -2126,8 +2168,13 @@ object AdButtonDetector {
     imeVisible: Boolean,
   ): Boolean {
     if (value.isBlank()) return false
-    val cleaned = value.trim().lowercase()
-    if (cleaned.length > 26) return false
+    val cleaned =
+      value
+        .replace('\u00A0', ' ')
+        .replace(Regex("""[\u200B-\u200D\uFE0E\uFE0F\uFEFF]"""), "")
+        .trim()
+        .lowercase()
+    if (cleaned.isEmpty() || cleaned.length > 26) return false
     if (cleaned.contains("閉じずに") || cleaned.contains("閉じない")) return false
 
     if (closeSymbols.contains(cleaned)) return true
@@ -2174,9 +2221,11 @@ object AdButtonDetector {
     return false
   }
 
-  private fun isCountdownText(value: String): Boolean {
-    if (value.isBlank()) return false
-    return countdownPatterns.any { it.containsMatchIn(value) }
+  private fun isCountdownText(value: String, allowBareNumber: Boolean = true): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return false
+    if (countdownPatterns.any { it.containsMatchIn(trimmed) }) return true
+    return allowBareNumber && bareNumberCountdownRegex.matches(trimmed)
   }
 
   /**
@@ -2258,6 +2307,7 @@ object AdButtonDetector {
     screenWidth: Int,
     screenHeight: Int,
     density: Float,
+    allowModalCloseZone: Boolean = false,
   ): String? {
     if (hasDirectDangerCta(node)) {
       return "偽×警戒: インストール/購入誘導テキストを含む"
@@ -2302,9 +2352,16 @@ object AdButtonDetector {
       return "偽×警戒: 過大サイズ (${widthDp.toInt()}x${heightDp.toInt()}dp)"
     }
 
+    val normX = checkBounds.centerX.toFloat() / screenWidth
+    val normY = checkBounds.centerY.toFloat() / screenHeight
+    val inTrimaModalCloseZone =
+      allowModalCloseZone &&
+        ((normX >= 0.68f && normY in 0.04f..0.46f) ||
+          (normX in 0.25f..0.75f && normY in 0.62f..0.94f))
     val inSafeZone =
-      if (isTextCloseButton) isInEdgeOrBottomPillZone(checkBounds, screenWidth, screenHeight)
-      else isInCornerOrModalCloseZone(checkBounds, screenWidth, screenHeight)
+      inTrimaModalCloseZone ||
+        if (isTextCloseButton) isInEdgeOrBottomPillZone(checkBounds, screenWidth, screenHeight)
+        else isInCornerOrModalCloseZone(checkBounds, screenWidth, screenHeight)
 
     if (!inSafeZone) {
       return "偽×警戒: 画面中央付近の非コーナー位置 (${(checkBounds.centerX * 100 / screenWidth)}%, ${(checkBounds.centerY * 100 / screenHeight)}%)"
