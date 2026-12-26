@@ -1065,6 +1065,29 @@ object AdButtonDetector {
             norm.contains("倍になった")
         }
 
+    val hasTrimaMainHomeChrome =
+      isTrimaPackage(activePackage) &&
+        nodes.values.any { n ->
+          if (!n.isVisibleToUser) return@any false
+          val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
+          norm.contains("マイページ") ||
+            norm.contains("歩数") ||
+            norm.contains("タンク") ||
+            norm.contains("動画を見て")
+        }
+
+    val trimaShareResultModalContext =
+      isTrimaPackage(activePackage) &&
+        !hasVideoOrWebViewSurface &&
+        !hasTrimaMainHomeChrome &&
+        nodes.values.any { n ->
+          if (!n.isVisibleToUser) return@any false
+          val norm = normalizeJapaneseText("${n.text} ${n.contentDescription}")
+          norm.contains("友達にシェア") ||
+            norm.contains("結果をシェア") ||
+            norm.contains("xでシェア")
+        }
+
     // Bare digits (e.g. "20", "60", "100" earned miles or tank badges on Trima screens)
     // must NOT be mistaken for an ad countdown timer unless a video/WebView ad is active or we are outside Trima.
     val allowBareNumberCountdown =
@@ -1367,6 +1390,7 @@ object AdButtonDetector {
         density = density,
         settings = settings,
         isCoordinateTrapped = isCoordinateTrapped,
+        allowBlankOnTrimaShareModal = trimaShareResultModalContext,
       )?.let { candidates.add(it) }
     }
 
@@ -2377,6 +2401,7 @@ object AdButtonDetector {
     density: Float,
     settings: AppSettings,
     isCoordinateTrapped: (centerX: Int, centerY: Int) -> Boolean,
+    allowBlankOnTrimaShareModal: Boolean = false,
   ): TapCandidate? {
     val safeDensity = density.coerceAtLeast(1f)
     var best: TapCandidate? = null
@@ -2396,7 +2421,9 @@ object AdButtonDetector {
       val normX = node.bounds.centerX.toFloat() / screenWidth
       val normY = node.bounds.centerY.toFloat() / screenHeight
       val inTopCorner = normY in 0.015f..0.20f && (normX <= 0.20f || normX >= 0.80f)
-      if (!inTopCorner) continue
+      val inTrimaShareModalCloseSpot =
+        allowBlankOnTrimaShareModal && normX >= 0.72f && normY in 0.08f..0.42f
+      if (!inTopCorner && !inTrimaShareModalCloseSpot) continue
 
       val subtreeText = collectSubtreeText(node, nodes).trim()
       val subtreeLower = subtreeText.lowercase()
@@ -2409,12 +2436,17 @@ object AdButtonDetector {
       ) {
         continue
       }
-      // Never blindly guess a completely unlabeled corner icon (toolbar "?"/help icons often lack descriptions).
-      // Only allow verified close or arrow skip symbols here.
-      val isAllowedGlyph =
+      val isExplicitGlyph =
         closeSymbols.contains(subtreeLower) ||
           arrowSkipSymbols.contains(subtreeLower)
-      if (!isAllowedGlyph) continue
+      // On Trima's "友達にシェアする" reward-result modal, the × button is a blank icon-font ViewGroup
+      // around y=22.5% (no text/desc/id). Keep strict glyph checks everywhere else so "?" icons are never tapped.
+      val isBlankShareModalClose =
+        inTrimaShareModalCloseSpot &&
+          subtreeLower.isEmpty() &&
+          node.contentDescription.isBlank() &&
+          node.childIds.size <= 3
+      if (!isExplicitGlyph && !isBlankShareModalClose) continue
 
       if (settings.learnTrapCoordinates && isCoordinateTrapped(node.bounds.centerX, node.bounds.centerY)) {
         continue
@@ -2427,7 +2459,7 @@ object AdButtonDetector {
             nodeId = node.id,
             clickableNodeId = node.id,
             kind = CandidateKind.VERIFIED_CLOSE_BUTTON,
-            label = "コーナー×アイコン",
+            label = if (isBlankShareModalClose) "獲得結果×ボタン" else "コーナー×アイコン",
             bounds = node.bounds,
             score = score,
             useGestureTap = true,

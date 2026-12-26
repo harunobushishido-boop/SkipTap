@@ -2768,6 +2768,50 @@ class AdButtonDetectorTest {
     assertNull(evalVideo.bestCandidate)
   }
 
+  @Test
+  fun trimaRealDeviceShareModalBlankCloseViewGroupIsTapped() {
+    val w = 720
+    val h = 1640
+    val realDeviceModal =
+      mapOf(
+        1 to node(id = 1, className = "android.view.ViewGroup", bounds = NodeRect(590, 329, 664, 409), isClickable = true, childIds = listOf(2)),
+        2 to node(id = 2, className = "android.widget.TextView", bounds = NodeRect(603, 338, 651, 388), isClickable = false, parentId = 1),
+        3 to node(id = 3, className = "android.widget.FrameLayout", bounds = NodeRect(60, 599, 660, 1098), isClickable = true, childIds = listOf(4, 5)),
+        4 to node(id = 4, className = "android.widget.TextView", text = "日産セレナ", bounds = NodeRect(69, 992, 650, 1048), parentId = 3),
+        5 to node(id = 5, className = "android.widget.TextView", text = "日産自動車", bounds = NodeRect(69, 1059, 650, 1079), parentId = 3),
+        6 to node(id = 6, className = "android.view.ViewGroup", desc = "友達にシェアする", bounds = NodeRect(68, 1131, 652, 1235), isClickable = true, childIds = listOf(7)),
+        7 to node(id = 7, className = "android.widget.TextView", text = "友達にシェアする", bounds = NodeRect(232, 1155, 488, 1203), parentId = 6),
+      )
+
+    val eval =
+      AdButtonDetector.evaluate(
+        nodes = realDeviceModal,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      )
+    assertNotNull(eval.bestCandidate)
+    assertEquals(CandidateKind.VERIFIED_CLOSE_BUTTON, eval.bestCandidate?.kind)
+    assertEquals(1, eval.bestCandidate?.clickableNodeId)
+
+    // Same unlabeled corner ViewGroup on Trima home screen (歩数/マイページ visible) must NOT be tapped
+    val onHomeScreen =
+      realDeviceModal +
+        (8 to node(id = 8, className = "android.widget.TextView", text = "マイページ", bounds = NodeRect(580, 1500, 700, 1600), isClickable = true))
+    assertNull(
+      AdButtonDetector.evaluate(
+        nodes = onHomeScreen,
+        screenWidth = w,
+        screenHeight = h,
+        density = 2.0f,
+        settings = AppSettings(),
+        activePackage = "jp.co.incrementp.milemobile",
+      ).bestCandidate
+    )
+  }
+
   private fun node(
     id: Int,
     className: String = "android.widget.Button",
